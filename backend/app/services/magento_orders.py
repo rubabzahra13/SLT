@@ -23,6 +23,11 @@ from app.models.order import Order
 from app.schemas.order import OrderSchema
 from app.services.board_events import board_event_hub
 from app.services.dance_song_covers import pack_dance_song_covers
+from app.services.magento_wf_request import (
+    authorization_header,
+    created_at_filter,
+    results_url,
+)
 
 MagentoIngestStatus = Literal[
     "created",
@@ -674,12 +679,13 @@ def fetch_form_results(form_id: int, timeout: int = 120) -> list[dict[str, Any]]
     if not token:
         raise RuntimeError("WF_ACCESS_TOKEN is not set")
     base = (settings.WF_BASE or "https://staging.powermusiccheer.com/rest").rstrip("/")
-    url = f"{base}/V1/webforms/form/{form_id}/results"
+    # Only submissions from yesterday onward (UTC day). result_id dedup happens in ingest.
+    url = results_url(base, form_id, created_at_filter())
     request = urllib.request.Request(
         url,
         headers={
             "Accept": "application/json",
-            "Authorization": f"Bearer {token}",
+            "Authorization": authorization_header("GET", url, settings),
             "User-Agent": "slt-magento-poll/1.0",
         },
         method="GET",

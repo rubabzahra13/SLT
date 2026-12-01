@@ -229,7 +229,7 @@ class RunTests(unittest.TestCase):
         calls = {"post": 0}
 
         def fake_request(method, url, **kwargs):
-            if method == "GET" and url.endswith("/form/1/results"):
+            if method == "GET" and "/form/1/results" in url:
                 return [_result("a"), _result("b"), _result("c"), _result("d")]
             if method == "GET":
                 return [_result("e")]

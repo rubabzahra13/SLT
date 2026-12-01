@@ -13,11 +13,16 @@ class ConfigError(ValueError):
 @dataclass(frozen=True)
 class PollerConfig:
     wf_base: str
-    wf_access_token: str
     ingest_url: str
     ingest_secret: str
     form_ids: tuple[int, ...]
     batch_size: int
+    # Bearer token (legacy). Also the OAuth access token when consumer key is set.
+    wf_access_token: str = ""
+    # OAuth 1.0a consumer and token secret. When wf_consumer_key is set, requests are signed.
+    wf_consumer_key: str = ""
+    wf_consumer_secret: str = ""
+    wf_access_token_secret: str = ""
     timeout_seconds: int = 120
     max_attempts: int = 4
 
@@ -60,9 +65,25 @@ def load_config(environ: dict[str, str] | None = None) -> PollerConfig:
         raise ConfigError("MAGENTO_BATCH_SIZE must be a positive integer")
     if batch_size > max_batch_size:
         batch_size = max_batch_size
+    consumer_key = (source.get("WF_CONSUMER_KEY") or "").strip()
+    access_token = (source.get("WF_ACCESS_TOKEN") or "").strip()
+    if consumer_key:
+        # OAuth 1.0a: all four values are needed to sign requests.
+        consumer_secret = _required(source, "WF_CONSUMER_SECRET")
+        token_secret = _required(source, "WF_ACCESS_TOKEN_SECRET")
+        if not access_token:
+            raise ConfigError("WF_ACCESS_TOKEN is required with WF_CONSUMER_KEY")
+    else:
+        if not access_token:
+            raise ConfigError("WF_ACCESS_TOKEN is required (or set WF_CONSUMER_KEY for OAuth)")
+        consumer_secret = ""
+        token_secret = ""
     return PollerConfig(
         wf_base=_required(source, "WF_BASE").rstrip("/"),
-        wf_access_token=_required(source, "WF_ACCESS_TOKEN"),
+        wf_access_token=access_token,
+        wf_consumer_key=consumer_key,
+        wf_consumer_secret=consumer_secret,
+        wf_access_token_secret=token_secret,
         ingest_url=_required(source, "MAGENTO_INGEST_URL"),
         ingest_secret=_required(source, "MAGENTO_INGEST_SECRET"),
         form_ids=parse_form_ids(_required(source, "MAGENTO_POLL_FORM_IDS")),

@@ -13,6 +13,11 @@ from magento_poller.http_client import (
     extract_results,
     request_json,
 )
+from magento_poller.wf_request import (
+    authorization_header,
+    created_at_filter,
+    results_url,
+)
 
 logger = logging.getLogger("slt.magento_poller")
 
@@ -50,13 +55,14 @@ def chunked(items: list[dict[str, Any]], size: int) -> list[list[dict[str, Any]]
 
 
 def fetch_form_results(config: PollerConfig, form_id: int) -> list[dict[str, Any]]:
-    url = f"{config.wf_base}/V1/webforms/form/{form_id}/results"
+    # Only submissions from yesterday onward (UTC day). result_id dedup happens at ingest.
+    url = results_url(config.wf_base, form_id, created_at_filter())
     payload = request_json(
         "GET",
         url,
         headers={
             "Accept": "application/json",
-            "Authorization": f"Bearer {config.wf_access_token}",
+            "Authorization": authorization_header(config, "GET", url),
             "User-Agent": "slt-magento-poll/1.0",
         },
         timeout=config.timeout_seconds,
