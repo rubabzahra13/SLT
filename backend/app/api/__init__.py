@@ -19,6 +19,7 @@ from app.api.music_affiliates import router as music_affiliates_router
 from app.api.studio_stream import router as studio_stream_router
 from app.api.dashboard import router as dashboard_router
 from app.api.magento_ingest import router as magento_ingest_router
+from app.api.magento_cron import router as magento_cron_router
 from app.api.dev_seed import router as dev_seed_router
 
 api_router = APIRouter()
@@ -45,3 +46,4 @@ api_router.include_router(gmail_router, prefix="/api", tags=["gmail"])
 api_router.include_router(payroll_addons_router, prefix="/api", tags=["payroll_addons"])
 api_router.include_router(studio_settings_router, prefix="/api", tags=["studio_settings"])
 api_router.include_router(magento_ingest_router, prefix="/api", tags=["magento_ingest"])
+api_router.include_router(magento_cron_router, prefix="/api", tags=["magento_cron"])

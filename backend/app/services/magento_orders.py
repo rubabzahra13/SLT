@@ -11,7 +11,7 @@ import logging
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Literal, Optional, Set
 
 from sqlalchemy import text
@@ -601,6 +601,29 @@ def resolve_form_route(form_id: int, result: dict[str, Any]) -> Optional[dict[st
     return FORM_ROUTES.get(form_id)
 
 
+def _apply_affiliate_selections(columns: dict[str, Any]) -> None:
+    """Magento sends ticked checkboxes one per line. Flag orders with a real conflict.
+
+    Dance may tick both cover options; any other combination of two or more goes
+    to Flagged Orders until an admin picks one. The stored text is left as sent.
+    """
+    raw = columns.get("music_affiliate")
+    if not raw:
+        return
+    is_dance = columns["form_type"] == "school-all-star-dance"
+    if is_dance:
+        columns["music_affiliate_selections"] = raw
+    choices = {line.strip().lower() for line in raw.splitlines() if line.strip()}
+    if len(choices) < 2:
+        return
+    if is_dance and choices == {"power music covers", "unleash the beats covers"}:
+        return
+    columns["music_affiliate_selections"] = raw
+    columns["affiliate_flag_status"] = "open"
+    columns["needs_attention"] = True
+    columns["attention_reason"] = "Multiple music affiliates selected"
+
+
 def order_values_from_result(result: dict[str, Any], form_id: int) -> Optional[dict[str, Any]]:
     route = resolve_form_route(form_id, result)
     form_type = (route or {}).get("form_type")
@@ -650,8 +673,7 @@ def order_values_from_result(result: dict[str, Any], form_id: int) -> Optional[d
     if cover_slots:
         packed = pack_dance_song_covers(covers["power"], covers["unleash"])
         columns["song_list_suggestions"] = packed or None
-    if dance_subtype and columns.get("music_affiliate"):
-        columns["music_affiliate_selections"] = columns["music_affiliate"]
+    _apply_affiliate_selections(columns)
     coach = columns.get("coach_name")
     columns["customer_name"] = coach
     columns["contact_name"] = coach
@@ -674,13 +696,16 @@ def extract_results(payload: Any) -> list[dict[str, Any]]:
     raise ValueError("WebForms results payload was not a list")
 
 
-def fetch_form_results(form_id: int, timeout: int = 120) -> list[dict[str, Any]]:
+def fetch_form_results(
+    form_id: int, timeout: int = 120, since: Optional[date] = None
+) -> list[dict[str, Any]]:
     token = (settings.WF_ACCESS_TOKEN or "").strip()
     if not token:
         raise RuntimeError("WF_ACCESS_TOKEN is not set")
     base = (settings.WF_BASE or "https://staging.powermusiccheer.com/rest").rstrip("/")
-    # Only submissions from yesterday onward (UTC day). result_id dedup happens in ingest.
-    url = results_url(base, form_id, created_at_filter())
+    # From ``since`` if given, else yesterday (UTC). result_id dedup happens in ingest.
+    filt = {"created_at": {"from": since.isoformat()}} if since else created_at_filter()
+    url = results_url(base, form_id, filt)
     request = urllib.request.Request(
         url,
         headers={

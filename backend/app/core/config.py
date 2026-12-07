@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     WF_ACCESS_TOKEN_SECRET: str = ""
     # Shared secret for Lightsail VPS → POST /api/magento/ingest (not a user token).
     MAGENTO_INGEST_SECRET: str = ""
+    # Vercel Cron → GET /api/magento/cron. Vercel sends this as a Bearer token.
+    CRON_SECRET: str = ""
+    # Oldest submission date the cron sync imports (YYYY-MM-DD, UTC). Empty = no sync.
+    MAGENTO_IMPORT_AFTER: str = ""
 
     # Google OAuth Configuration
     GOOGLE_CLIENT_ID: str = ""
