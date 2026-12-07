@@ -9,6 +9,7 @@ import {
   useState,
   type CSSProperties,
   type MouseEvent,
+  type RefObject,
   type ReactNode,
 } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
@@ -76,6 +77,59 @@ type DataTableProps<T> = {
 };
 
 const MIN_STRETCH_ROW_HEIGHT = 44;
+
+/**
+ * Mouse-draggable horizontal scrollbar for the table. Sticks to the bottom of the
+ * visible area, so it is reachable without first scrolling past the last row.
+ */
+function HorizontalScrollbar({
+  rootRef,
+}: {
+  rootRef: RefObject<HTMLDivElement | null>;
+}) {
+  const barRef = useRef<HTMLDivElement>(null);
+  const spacerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const scroller = rootRef.current?.querySelector<HTMLElement>(
+      ".data-table-scroller"
+    );
+    const bar = barRef.current;
+    const spacer = spacerRef.current;
+    if (!scroller || !bar || !spacer) return;
+
+    const sync = () => {
+      spacer.style.width = `${scroller.scrollWidth}px`;
+      bar.hidden = scroller.scrollWidth - scroller.clientWidth <= 4;
+      bar.scrollLeft = scroller.scrollLeft;
+    };
+    const fromBar = () => {
+      scroller.scrollLeft = bar.scrollLeft;
+    };
+    const fromTable = () => {
+      bar.scrollLeft = scroller.scrollLeft;
+    };
+
+    sync();
+    bar.addEventListener("scroll", fromBar, { passive: true });
+    scroller.addEventListener("scroll", fromTable, { passive: true });
+    const observer = new ResizeObserver(sync);
+    observer.observe(scroller);
+    if (scroller.firstElementChild) observer.observe(scroller.firstElementChild);
+
+    return () => {
+      bar.removeEventListener("scroll", fromBar);
+      scroller.removeEventListener("scroll", fromTable);
+      observer.disconnect();
+    };
+  }, [rootRef]);
+
+  return (
+    <div ref={barRef} className="data-table-hscroll" hidden>
+      <div ref={spacerRef} className="h-px" />
+    </div>
+  );
+}
 
 export function DataTable<T>({
   columns,
@@ -490,8 +544,8 @@ export function DataTable<T>({
         orientation="horizontal"
         scrollClassName={
           shouldStretchRows
-            ? "min-h-0 w-full flex-1 overflow-x-auto overflow-y-auto scrollbar-hide"
-            : "w-full overflow-x-auto scrollbar-hide"
+            ? "data-table-scroller min-h-0 w-full flex-1 overflow-x-auto overflow-y-auto scrollbar-hide"
+            : "data-table-scroller w-full overflow-x-auto scrollbar-hide"
         }
         indicatorPlacement="below"
         contentClassName={
@@ -663,6 +717,8 @@ export function DataTable<T>({
           </tbody>
         </table>
       </DottedScroll>
+
+      <HorizontalScrollbar rootRef={containerRef} />
 
       {showPager ? (
         <div
