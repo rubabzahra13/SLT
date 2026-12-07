@@ -5,7 +5,7 @@ Never merge this branch into `main`: `vercel.json` here schedules the production
 
 ## 1. Database
 
-Create a new Supabase project (same region, Sydney). Copy staging's `public` schema
+Create a new Supabase project (US West, Oregon; `vercel.json` runs functions in `pdx1` to match). Copy staging's `public` schema
 and data into it, using the **session pooler** (port 5432) connection strings.
 Needs `pg_dump`/`psql` at least as new as the Supabase Postgres version.
 

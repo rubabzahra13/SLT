@@ -1,6 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "regions": ["syd1"],
+  "regions": ["pdx1"],
   "crons": [{ "path": "/api/magento/cron", "schedule": "*/15 * * * *" }],
   "services": {
     "web": {
