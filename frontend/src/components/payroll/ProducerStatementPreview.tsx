@@ -949,9 +949,12 @@ export function ProducerStatementPreview({
                     </span>
                     <Avatar producer={producerObj} name={name} size="md" />
                     <div className="min-w-0">
-                      <h3 className="truncate text-[15px] font-bold text-brand-ink">
-                        {name}
-                      </h3>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <h3 className="truncate text-[15px] font-bold text-brand-ink">
+                          {name}
+                        </h3>
+                        <StatementSendStatusChip status={sendChipStatus} />
+                      </div>
                       <p className="text-[12px] text-brand-ink-secondary">
                         {deferred
                           ? "Expand to load statement"
@@ -1011,9 +1014,21 @@ export function ProducerStatementPreview({
                   size="md"
                 />
                 <div className="min-w-0">
-                  <h3 className="truncate text-[15px] font-bold text-brand-ink">
-                    {currentProducerToView}
-                  </h3>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <h3 className="truncate text-[15px] font-bold text-brand-ink">
+                      {currentProducerToView}
+                    </h3>
+                    <StatementSendStatusChip
+                      status={(() => {
+                        void sentEpoch;
+                        return producerStatementSendChipStatus(
+                          user?.id,
+                          currentProducerToView,
+                          currentRows.map((row) => row.recId)
+                        );
+                      })()}
+                    />
+                  </div>
                   <p className="text-[12px] text-brand-ink-secondary">
                     {formatMixAndVoSummary(
                       currentRows.filter((r) => !isVoiceoverStatementRow(r))

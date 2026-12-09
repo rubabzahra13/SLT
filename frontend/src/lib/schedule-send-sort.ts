@@ -112,3 +112,18 @@ export function sortScheduleSendProducerNames(
     (entry) => entry.name
   );
 }
+
+/** Name-only sort when schedule rows are deferred (large Send scopes). */
+export function sortScheduleSendProducerNamesLean(
+  names: string[],
+  sortBy: MTDSortBy | string | undefined
+): string[] {
+  const mode = (sortBy || "newest") as MTDSortBy;
+  const sorted = [...names];
+  if (mode === "name_za") {
+    sorted.sort((a, b) => compareNames(b, a));
+  } else {
+    sorted.sort(compareNames);
+  }
+  return sorted;
+}

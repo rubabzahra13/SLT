@@ -9,6 +9,7 @@ import {
   PayrollSendMailModal,
   type PayrollSendPreviewItem,
 } from "@/components/payroll/PayrollSendMailModal";
+import { SendDownloadConfirmModal } from "@/components/payroll/SendDownloadConfirmModal";
 import { useAuth } from "@/context/AuthContext";
 import { useAppEmailTemplates } from "@/context/AppStateContext";
 import {
@@ -34,7 +35,7 @@ import {
   stringToBase64,
 } from "@/lib/producer-payroll-mail";
 import { findProducerByAssignmentKey } from "@/lib/editor-assignment";
-import type { MTDSortBy } from "@/lib/mtd-filters";
+import { MTD_SORT_BY_OPTIONS, type MTDSortBy } from "@/lib/mtd-filters";
 import {
   sortPayrollSendProducerNames,
   sortPayrollSendProducerNamesLean,
@@ -126,6 +127,7 @@ export function PayrollSendPanel({
   const [loadingGmail, setLoadingGmail] = useState(true);
   const [isSending, setIsSending] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
+  const [downloadConfirmOpen, setDownloadConfirmOpen] = useState(false);
   const [feedback, setFeedback] = useState<SendFeedback | null>(null);
   const [mailModalOpen, setMailModalOpen] = useState(false);
   /** null = use toolbar targets (Send all); otherwise one/few names from preview. */
@@ -372,8 +374,39 @@ export function PayrollSendPanel({
   );
 
   const handleDownload = useCallback(() => {
-    void downloadTargets(targetProducerNames);
+    setDownloadConfirmOpen(true);
+  }, []);
+
+  const confirmDownload = useCallback(async () => {
+    setDownloadConfirmOpen(false);
+    await downloadTargets(targetProducerNames);
   }, [downloadTargets, targetProducerNames]);
+
+  const downloadFilterLines = useMemo(() => {
+    const producerValue = viewingAll
+      ? `All producers (${targetCount})`
+      : activeProducerName || "Selected producer";
+    const sortLabel =
+      MTD_SORT_BY_OPTIONS.find((opt) => opt.value === sortBy)?.label ?? "Newest";
+    return [
+      { label: "Period", value: periodLabel },
+      { label: "Mode", value: sendPeriodModeLabel(sendPeriod) },
+      { label: "Producer", value: producerValue },
+      { label: "Includes", value: "Active mixes and voiceovers in period" },
+      { label: "Sort", value: sortLabel },
+      {
+        label: "Files",
+        value: `${targetCount} Excel file${targetCount === 1 ? "" : "s"}`,
+      },
+    ];
+  }, [
+    viewingAll,
+    targetCount,
+    activeProducerName,
+    sortBy,
+    periodLabel,
+    sendPeriod,
+  ]);
 
   const sendStatementToProducer = useCallback(
     async (producerName: string) => {
@@ -774,6 +807,20 @@ export function PayrollSendPanel({
           )}
         </div>
       </div>
+
+      <SendDownloadConfirmModal
+        open={downloadConfirmOpen}
+        title={viewingAll ? "Download all statements?" : "Download statement?"}
+        fileCount={targetCount}
+        filters={downloadFilterLines}
+        confirming={isDownloading}
+        onClose={() => {
+          if (!isDownloading) setDownloadConfirmOpen(false);
+        }}
+        onConfirm={() => {
+          void confirmDownload();
+        }}
+      />
 
       <PayrollSendMailModal
         open={mailModalOpen}

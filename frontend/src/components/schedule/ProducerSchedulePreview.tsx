@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Download,
   FileSpreadsheet,
   Search,
@@ -24,7 +26,10 @@ import {
 import { findProducerByAssignmentKey } from "@/lib/editor-assignment";
 import type { MTDSortBy } from "@/lib/mtd-filters";
 import { generateScheduleExcelAttachment } from "@/lib/producer-schedule-mail";
-import { sortScheduleSendProducerEntries } from "@/lib/schedule-send-sort";
+import {
+  sortScheduleSendProducerEntries,
+  sortScheduleSendProducerNamesLean,
+} from "@/lib/schedule-send-sort";
 
 type ProducerSchedulePreviewProps = {
   selectedProducer: string;
@@ -40,21 +45,55 @@ type ProducerSchedulePreviewProps = {
   filterPeriod?: { start: string; end: string };
   formScope?: ScheduleSendFormScope;
   sortBy?: MTDSortBy;
+  /** Skip building every producer’s rows up front (large Send scopes). */
+  deferRows?: boolean;
+  onSendToProducer?: (producerName: string) => void;
+  canSendToProducer?: boolean;
+  isSending?: boolean;
+  sendDisabledReason?: string;
 };
 
-function SchedulePreviewTable({ rows }: { rows: ProducerFacingScheduleRow[] }) {
+/** Same page size as Payroll / Send statement tables. */
+const SCHEDULE_PREVIEW_PAGE_SIZE = 10;
+
+function SchedulePreviewTable({
+  rows,
+  producerName,
+}: {
+  rows: ProducerFacingScheduleRow[];
+  producerName: string;
+}) {
+  const [page, setPage] = useState(0);
+  const totalPages = Math.max(
+    1,
+    Math.ceil(rows.length / SCHEDULE_PREVIEW_PAGE_SIZE)
+  );
+  const safePage = Math.min(page, totalPages - 1);
+
+  useEffect(() => {
+    setPage(0);
+  }, [producerName, rows.length]);
+
+  const pageRows = useMemo(() => {
+    const start = safePage * SCHEDULE_PREVIEW_PAGE_SIZE;
+    return rows.slice(start, start + SCHEDULE_PREVIEW_PAGE_SIZE);
+  }, [rows, safePage]);
+
+  const rangeStart =
+    rows.length === 0 ? 0 : safePage * SCHEDULE_PREVIEW_PAGE_SIZE + 1;
+  const rangeEnd = Math.min(
+    rows.length,
+    (safePage + 1) * SCHEDULE_PREVIEW_PAGE_SIZE
+  );
+  const showPager = rows.length > SCHEDULE_PREVIEW_PAGE_SIZE;
+
   return (
     <div className="dashboard-panel dashboard-panel-framed overflow-hidden rounded-2xl">
-      <div className="flex items-center justify-between border-b border-brand-line/70 bg-brand-surface/90 px-4 py-3">
-        <div className="flex items-center gap-2">
-          <FileSpreadsheet className="h-4 w-4 text-brand-orange" />
-          <h4 className="text-[13px] font-bold tracking-wide text-brand-ink">
-            Schedule Data Preview (Matching CSV Export)
-          </h4>
-        </div>
-        <span className="font-mono text-[11px] text-brand-ink-tertiary">
-          {PRODUCER_SCHEDULE_COLUMNS.length} columns
-        </span>
+      <div className="flex items-center gap-2 border-b border-brand-line/70 bg-brand-surface/90 px-4 py-3">
+        <FileSpreadsheet className="h-4 w-4 text-brand-orange" />
+        <h4 className="text-[13px] font-bold tracking-wide text-brand-ink">
+          Schedule Data Preview (Matching CSV Export)
+        </h4>
       </div>
 
       <div className="overflow-x-auto scrollbar-hide">
@@ -85,40 +124,77 @@ function SchedulePreviewTable({ rows }: { rows: ProducerFacingScheduleRow[] }) {
                 </td>
               </tr>
             ) : (
-              rows.map((row, idx) => (
-                <tr
-                  key={row.recId || idx}
-                  className="transition-colors hover:bg-brand-bg/40"
-                >
-                  <td className="px-3 py-2.5 text-center font-mono text-[12px] text-brand-ink-tertiary">
-                    {idx + 1}
-                  </td>
-                  {PRODUCER_SCHEDULE_COLUMNS.map((col) => {
-                    const val = row[col.key];
-                    const isProgramCol = col.key === "programName";
-                    const isStatusCol = col.key === "status";
+              pageRows.map((row, idx) => {
+                const rowNum =
+                  safePage * SCHEDULE_PREVIEW_PAGE_SIZE + idx + 1;
+                return (
+                  <tr
+                    key={row.recId || rowNum}
+                    className="transition-colors hover:bg-brand-bg/40"
+                  >
+                    <td className="px-3 py-2.5 text-center font-mono text-[12px] text-brand-ink-tertiary">
+                      {rowNum}
+                    </td>
+                    {PRODUCER_SCHEDULE_COLUMNS.map((col) => {
+                      const val = row[col.key];
+                      const isProgramCol = col.key === "programName";
+                      const isStatusCol = col.key === "status";
 
-                    return (
-                      <td
-                        key={col.key}
-                        className={`whitespace-nowrap px-3 py-2.5 text-[12px] ${
-                          isProgramCol
-                            ? "font-semibold text-brand-ink"
-                            : isStatusCol
-                              ? "font-medium text-brand-orange"
-                              : "text-brand-ink-secondary"
-                        }`}
-                      >
-                        {String(val ?? "-")}
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))
+                      return (
+                        <td
+                          key={col.key}
+                          className={`whitespace-nowrap px-3 py-2.5 text-[12px] ${
+                            isProgramCol
+                              ? "font-semibold text-brand-ink"
+                              : isStatusCol
+                                ? "font-medium text-brand-orange"
+                                : "text-brand-ink-secondary"
+                          }`}
+                        >
+                          {String(val ?? "-")}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
       </div>
+
+      {showPager ? (
+        <div className="flex items-center justify-between gap-3 border-t border-brand-line/70 bg-brand-surface/50 px-4 py-3">
+          <p className="text-[12px] font-medium text-brand-ink-tertiary">
+            {rangeStart}-{rangeEnd} of {rows.length}
+          </p>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage === 0}
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+              aria-label="Previous page"
+            >
+              <ChevronLeft className="h-4 w-4" strokeWidth={2} />
+            </button>
+            <span className="min-w-[4.5rem] text-center text-[12px] font-semibold tabular-nums text-brand-ink-secondary">
+              {safePage + 1} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages - 1}
+              onClick={() =>
+                setPage((p) => Math.min(totalPages - 1, p + 1))
+              }
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+              aria-label="Next page"
+            >
+              <ChevronRight className="h-4 w-4" strokeWidth={2} />
+            </button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -137,26 +213,46 @@ export function ProducerSchedulePreview({
   filterPeriod,
   formScope,
   sortBy = "newest",
+  deferRows = false,
+  onSendToProducer,
+  canSendToProducer = false,
+  isSending = false,
+  sendDisabledReason,
 }: ProducerSchedulePreviewProps) {
   const [activeTabProducer, setActiveTabProducer] = useState<string>("");
   const [sidebarSearch, setSidebarSearch] = useState("");
   const [collapsedProducers, setCollapsedProducers] = useState<Set<string>>(
     () => new Set()
   );
+  const [loadedRowsByName, setLoadedRowsByName] = useState<
+    Map<string, ProducerFacingScheduleRow[]>
+  >(() => new Map());
 
-  // One facing-row collect for the whole Send preview (not per-producer).
-  const allFacingRows = useMemo(
-    () =>
+  const buildRowsFor = useCallback(
+    (name: string) =>
       getProducerFacingScheduleRows(
         mtdRecords,
         allOrders,
         producers,
-        undefined,
+        name,
         filterPeriod,
         formScope
       ),
     [mtdRecords, allOrders, producers, filterPeriod, formScope]
   );
+
+  // Eager path: one collect for the whole Send preview.
+  const allFacingRows = useMemo(() => {
+    if (deferRows) return [] as ProducerFacingScheduleRow[];
+    return getProducerFacingScheduleRows(
+      mtdRecords,
+      allOrders,
+      producers,
+      undefined,
+      filterPeriod,
+      formScope
+    );
+  }, [deferRows, mtdRecords, allOrders, producers, filterPeriod, formScope]);
 
   const rowsByProducer = useMemo(() => {
     const map = new Map<string, ProducerFacingScheduleRow[]>();
@@ -174,17 +270,54 @@ export function ProducerSchedulePreview({
         ? new Set(allowedProducerNames.map((name) => name.toUpperCase()))
         : null;
 
+    if (deferRows) {
+      const names = sortScheduleSendProducerNamesLean(
+        (allowedProducerNames && allowedProducerNames.length > 0
+          ? allowedProducerNames
+          : []
+        ).filter((name) => !allowed || allowed.has(name.toUpperCase())),
+        sortBy
+      );
+      return names.map((name) => {
+        const loaded = loadedRowsByName.get(name);
+        const producerObj =
+          producers.find(
+            (p) => p.name.toUpperCase() === name.toUpperCase() || p.id === name
+          ) || findProducerByAssignmentKey(name, producers);
+        return {
+          name,
+          mixCount: loaded?.length ?? 0,
+          producerObj,
+          rows: loaded ?? [],
+          deferred: !loaded,
+        };
+      });
+    }
+
     const summaries = Array.from(rowsByProducer.entries())
       .map(([name, rows]) => {
         const producerObj =
           producers.find(
             (p) => p.name.toUpperCase() === name.toUpperCase() || p.id === name
           ) || findProducerByAssignmentKey(name, producers);
-        return { name, mixCount: rows.length, producerObj, rows };
+        return {
+          name,
+          mixCount: rows.length,
+          producerObj,
+          rows,
+          deferred: false,
+        };
       })
       .filter((entry) => !allowed || allowed.has(entry.name.toUpperCase()));
     return sortScheduleSendProducerEntries(summaries, sortBy);
-  }, [rowsByProducer, producers, allowedProducerNames, sortBy]);
+  }, [
+    deferRows,
+    rowsByProducer,
+    producers,
+    allowedProducerNames,
+    sortBy,
+    loadedRowsByName,
+  ]);
 
   const activeProducersInSchedule = useMemo(
     () => activeProducerSummaries.map((entry) => entry.name),
@@ -193,22 +326,97 @@ export function ProducerSchedulePreview({
 
   const producerNamesKey = activeProducersInSchedule.join("|");
 
+  // First card open by default; only reset when the producer set changes.
   useEffect(() => {
     if (!embedded || sendLayout !== "together") return;
-    setCollapsedProducers(new Set(activeProducersInSchedule.slice(1)));
-  }, [embedded, sendLayout, producerNamesKey, activeProducersInSchedule]);
+    const names = producerNamesKey ? producerNamesKey.split("|") : [];
+    setCollapsedProducers(new Set(names.slice(1)));
+  }, [embedded, sendLayout, producerNamesKey]);
+
+  const loadRowsForNames = useCallback(
+    (names: string[], opts?: { replace?: boolean; capCache?: boolean }) => {
+      if (!deferRows || names.length === 0) return;
+      const replace = opts?.replace === true;
+      const capCache = opts?.capCache === true;
+      setLoadedRowsByName((prev) => {
+        const next = replace
+          ? new Map<string, ProducerFacingScheduleRow[]>()
+          : new Map(prev);
+        let changed = replace;
+        for (const name of names) {
+          if (!replace && next.has(name)) continue;
+          if (capCache && next.size >= 3) {
+            const oldest = next.keys().next().value;
+            if (oldest !== undefined) next.delete(oldest);
+          }
+          next.set(name, buildRowsFor(name));
+          changed = true;
+        }
+        return changed ? next : prev;
+      });
+    },
+    [deferRows, buildRowsFor]
+  );
+
+  const ensureRowsLoaded = useCallback(
+    (name: string) => {
+      loadRowsForNames([name], { capCache: true });
+    },
+    [loadRowsForNames]
+  );
+
+  useEffect(() => {
+    if (!deferRows || sendLayout !== "together") return;
+    const expanded = activeProducersInSchedule.filter(
+      (name) => !collapsedProducers.has(name)
+    );
+    if (expanded.length === 0) {
+      setLoadedRowsByName(new Map());
+      return;
+    }
+    loadRowsForNames(expanded, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by producer set + collapse
+  }, [
+    deferRows,
+    sendLayout,
+    producerNamesKey,
+    collapsedProducers,
+    loadRowsForNames,
+  ]);
 
   const toggleProducerCollapsed = (name: string) => {
+    const willExpand = collapsedProducers.has(name);
     setCollapsedProducers((prev) => {
       const next = new Set(prev);
-      if (next.has(name)) {
-        next.delete(name);
-      } else {
-        next.add(name);
-      }
+      if (willExpand) next.delete(name);
+      else next.add(name);
       return next;
     });
+    if (willExpand) ensureRowsLoaded(name);
   };
+
+  const allProducersExpanded =
+    activeProducersInSchedule.length > 0 &&
+    activeProducersInSchedule.every((name) => !collapsedProducers.has(name));
+
+  const expandAllProducers = useCallback(() => {
+    setCollapsedProducers(new Set());
+    loadRowsForNames(activeProducersInSchedule, { replace: true });
+  }, [activeProducersInSchedule, loadRowsForNames]);
+
+  const collapseAllProducers = useCallback(() => {
+    setCollapsedProducers(new Set(activeProducersInSchedule));
+  }, [activeProducersInSchedule]);
+
+  // Expand all unless every card is open (first-expanded default still
+  // reads Expand all; Expand all opens everyone including the first).
+  const toggleAllProducersCollapsed = useCallback(() => {
+    if (allProducersExpanded) {
+      collapseAllProducers();
+    } else {
+      expandAllProducers();
+    }
+  }, [allProducersExpanded, expandAllProducers, collapseAllProducers]);
 
   const filteredProducerSummaries = useMemo(() => {
     const query = sidebarSearch.trim();
@@ -246,10 +454,21 @@ export function ProducerSchedulePreview({
     );
   }, [producers, currentProducerToView]);
 
-  const currentRows = useMemo(
-    () => rowsByProducer.get(currentProducerToView) ?? [],
-    [rowsByProducer, currentProducerToView]
-  );
+  useEffect(() => {
+    if (!deferRows || sendLayout === "together") return;
+    if (!currentProducerToView) return;
+    ensureRowsLoaded(currentProducerToView);
+  }, [
+    deferRows,
+    sendLayout,
+    currentProducerToView,
+    ensureRowsLoaded,
+  ]);
+
+  const currentRows = useMemo(() => {
+    if (deferRows) return loadedRowsByName.get(currentProducerToView) ?? [];
+    return rowsByProducer.get(currentProducerToView) ?? [];
+  }, [deferRows, loadedRowsByName, rowsByProducer, currentProducerToView]);
 
   useEffect(() => {
     onViewingProducerChange?.(currentProducerToView);
@@ -261,8 +480,16 @@ export function ProducerSchedulePreview({
     selectedProducer === "all" &&
     activeProducersInSchedule.length > 0;
 
+  const rowsForName = useCallback(
+    (name: string) => {
+      if (deferRows) return loadedRowsByName.get(name) ?? buildRowsFor(name);
+      return rowsByProducer.get(name) ?? [];
+    },
+    [deferRows, loadedRowsByName, buildRowsFor, rowsByProducer]
+  );
+
   const handleDownloadCurrentProducer = () => {
-    const rows = rowsByProducer.get(currentProducerToView) ?? [];
+    const rows = rowsForName(currentProducerToView);
     triggerExcelDownload(
       datedExcelFilename(
         `Schedule_${currentProducerToView.replace(/\s+/g, "_")}`
@@ -287,7 +514,7 @@ export function ProducerSchedulePreview({
 
     for (let i = 0; i < targets.length; i += 1) {
       const targetName = targets[i];
-      const rows = rowsByProducer.get(targetName) ?? [];
+      const rows = rowsForName(targetName);
       triggerExcelDownload(
         datedExcelFilename(`Schedule_${targetName.replace(/\s+/g, "_")}`),
         generateScheduleExcelAttachment(rows, { producerName: targetName })
@@ -431,60 +658,101 @@ export function ProducerSchedulePreview({
 
         <div className="min-w-0 flex-1 space-y-4">
           {embedded && sendLayout === "together" ? (
-            activeProducerSummaries.map(({ name, mixCount, producerObj }, index) => {
-              const rows = rowsByProducer.get(name) ?? [];
-              const isCollapsed = collapsedProducers.has(name);
-
-              return (
-                <section
-                  key={name}
-                  className="overflow-hidden rounded-2xl border border-brand-line/70 bg-brand-surface/90 shadow-sm"
-                >
+            <>
+              {activeProducerSummaries.length > 1 ? (
+                <div className="flex justify-end">
                   <button
                     type="button"
-                    onClick={() => toggleProducerCollapsed(name)}
-                    aria-expanded={!isCollapsed}
-                    className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition hover:bg-brand-bg/50"
+                    onClick={toggleAllProducersCollapsed}
+                    className="inline-flex h-8 items-center rounded-xl border border-brand-line/60 bg-white px-3 text-[12px] font-semibold text-brand-ink-secondary shadow-sm transition hover:border-brand-line hover:bg-brand-bg hover:text-brand-ink"
                   >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <span
-                        className={clsx(
-                          "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold tabular-nums tracking-tight ring-1 ring-inset transition",
-                          !isCollapsed
-                            ? "bg-brand-orange-soft/55 text-brand-orange ring-brand-orange/30"
-                            : "bg-brand-bg/90 text-brand-ink-tertiary ring-brand-line/55"
-                        )}
-                        aria-hidden
-                      >
-                        {String(index + 1).padStart(2, "0")}
-                      </span>
-                      <Avatar producer={producerObj} name={name} size="md" />
-                      <div className="min-w-0">
-                        <h3 className="truncate text-[15px] font-bold text-brand-ink">
-                          {name}
-                        </h3>
-                        <p className="text-[12px] text-brand-ink-secondary">
-                          {mixCount} mix{mixCount === 1 ? "" : "es"}
-                        </p>
-                      </div>
-                    </div>
-                    <ChevronDown
-                      className={clsx(
-                        "h-4 w-4 shrink-0 text-brand-ink-tertiary transition-transform duration-200",
-                        !isCollapsed && "rotate-180"
-                      )}
-                      strokeWidth={2}
-                      aria-hidden
-                    />
+                    {allProducersExpanded ? "Collapse all" : "Expand all"}
                   </button>
-                  {!isCollapsed ? (
-                    <div className="border-t border-brand-line/60 px-3 pb-3">
-                      <SchedulePreviewTable rows={rows} />
-                    </div>
-                  ) : null}
-                </section>
-              );
-            })
+                </div>
+              ) : null}
+              {activeProducerSummaries.map(
+                (
+                  { name, mixCount, producerObj, rows, deferred },
+                  index
+                ) => {
+                  const isCollapsed = collapsedProducers.has(name);
+
+                  return (
+                    <section
+                      key={name}
+                      className="overflow-hidden rounded-2xl border border-brand-line/70 bg-brand-surface/90 shadow-sm"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleProducerCollapsed(name)}
+                        aria-expanded={!isCollapsed}
+                        className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition hover:bg-brand-bg/50"
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <span
+                            className={clsx(
+                              "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold tabular-nums tracking-tight ring-1 ring-inset transition",
+                              !isCollapsed
+                                ? "bg-brand-orange-soft/55 text-brand-orange ring-brand-orange/30"
+                                : "bg-brand-bg/90 text-brand-ink-tertiary ring-brand-line/55"
+                            )}
+                            aria-hidden
+                          >
+                            {String(index + 1).padStart(2, "0")}
+                          </span>
+                          <Avatar producer={producerObj} name={name} size="md" />
+                          <div className="min-w-0">
+                            <h3 className="truncate text-[15px] font-bold text-brand-ink">
+                              {name}
+                            </h3>
+                            <p className="text-[12px] text-brand-ink-secondary">
+                              {deferred
+                                ? "Expand to load schedule"
+                                : `${mixCount} mix${mixCount === 1 ? "" : "es"}`}
+                            </p>
+                          </div>
+                        </div>
+                        <ChevronDown
+                          className={clsx(
+                            "h-4 w-4 shrink-0 text-brand-ink-tertiary transition-transform duration-200",
+                            !isCollapsed && "rotate-180"
+                          )}
+                          strokeWidth={2}
+                          aria-hidden
+                        />
+                      </button>
+                      {!isCollapsed ? (
+                        <div className="border-t border-brand-line/60 px-3 pb-3">
+                          <SchedulePreviewTable
+                            rows={rows}
+                            producerName={name}
+                          />
+                          {onSendToProducer ? (
+                            <div className="mt-3 flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() => onSendToProducer(name)}
+                                disabled={!canSendToProducer || isSending}
+                                title={sendDisabledReason}
+                                className={clsx(
+                                  "inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-[12px] font-semibold transition active:scale-[0.98]",
+                                  canSendToProducer
+                                    ? "bg-brand-signature text-white hover:bg-brand-signature/90"
+                                    : "cursor-not-allowed bg-brand-signature/45 text-white/90"
+                                )}
+                              >
+                                <Send className="h-3.5 w-3.5" strokeWidth={2} />
+                                Send to {name}
+                              </button>
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </section>
+                  );
+                }
+              )}
+            </>
           ) : (
             <>
               <div className="dashboard-panel flex items-center justify-between gap-4 rounded-2xl border border-brand-line/70 bg-brand-surface/90 px-4 py-3">
@@ -505,7 +773,29 @@ export function ProducerSchedulePreview({
                   </div>
                 </div>
               </div>
-              <SchedulePreviewTable rows={currentRows} />
+              <SchedulePreviewTable
+                rows={currentRows}
+                producerName={currentProducerToView}
+              />
+              {embedded && onSendToProducer && currentProducerToView ? (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => onSendToProducer(currentProducerToView)}
+                    disabled={!canSendToProducer || isSending}
+                    title={sendDisabledReason}
+                    className={clsx(
+                      "inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-[12px] font-semibold transition active:scale-[0.98]",
+                      canSendToProducer
+                        ? "bg-brand-signature text-white hover:bg-brand-signature/90"
+                        : "cursor-not-allowed bg-brand-signature/45 text-white/90"
+                    )}
+                  >
+                    <Send className="h-3.5 w-3.5" strokeWidth={2} />
+                    Send to {currentProducerToView}
+                  </button>
+                </div>
+              ) : null}
             </>
           )}
         </div>

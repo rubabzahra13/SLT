@@ -212,23 +212,53 @@ export function renderScheduleMailHtml(
 </html>`;
 }
 
+export type ScheduleAttachmentPresentation = {
+  title: string;
+  subtitle: string;
+  metaLine: string;
+  columns: ExcelColumnDef[];
+  rows: Record<string, string>[];
+  sourceRows: ProducerFacingScheduleRow[];
+};
+
+/** Shared model for in-app View + emailed .xlsx — keep these identical. */
+export function buildScheduleAttachmentPresentation(
+  rows: ProducerFacingScheduleRow[],
+  options?: { producerName?: string }
+): ScheduleAttachmentPresentation {
+  const producerName = options?.producerName?.trim() || "";
+  const columns = scheduleExcelColumns();
+  const displayRows = rows.map((row) => {
+    const out: Record<string, string> = {};
+    for (const column of columns) {
+      out[column.key] = cellValue(row, column.key);
+    }
+    return out;
+  });
+
+  return {
+    title: "Sounds Like That",
+    subtitle: ["Producer Schedule", producerName].filter(Boolean).join(" · "),
+    metaLine: `${rows.length} scheduled mix${rows.length === 1 ? "" : "es"}`,
+    columns,
+    rows: displayRows,
+    sourceRows: rows,
+  };
+}
+
 /** Real .xlsx attachment — sized columns + brand colors, no format warning. */
 export function generateScheduleExcelAttachment(
   rows: ProducerFacingScheduleRow[],
   options?: { producerName?: string }
 ): Uint8Array {
-  const producerName = options?.producerName?.trim() || "";
-  const subtitle = ["Producer Schedule", producerName]
-    .filter(Boolean)
-    .join(" · ");
-
+  const presentation = buildScheduleAttachmentPresentation(rows, options);
   return buildXlsx({
     sheetName: "Schedule",
-    title: "Sounds Like That",
-    subtitle,
-    metaLine: `${rows.length} scheduled mix${rows.length === 1 ? "" : "es"}`,
-    columns: scheduleExcelColumns(),
-    rows: rows as unknown as Record<string, string | number | null | undefined>[],
+    title: presentation.title,
+    subtitle: presentation.subtitle,
+    metaLine: presentation.metaLine,
+    columns: presentation.columns,
+    rows: presentation.rows,
   });
 }
 

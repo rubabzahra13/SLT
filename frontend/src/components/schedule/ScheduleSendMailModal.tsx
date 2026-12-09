@@ -6,6 +6,7 @@ import clsx from "clsx";
 import {
   AlertCircle,
   Check,
+  Download,
   FileSpreadsheet,
   Loader2,
   Mail,
@@ -13,11 +14,16 @@ import {
   Send,
   X,
 } from "lucide-react";
+import { triggerExcelDownload } from "@/lib/csv-download";
 import {
   PRODUCER_SCHEDULE_COLUMNS,
   type ProducerFacingScheduleRow,
 } from "@/lib/export-csv";
-import type { ScheduleMailDraft } from "@/lib/producer-schedule-mail";
+import {
+  buildScheduleAttachmentPresentation,
+  generateScheduleExcelAttachment,
+  type ScheduleMailDraft,
+} from "@/lib/producer-schedule-mail";
 
 export type ScheduleSendPreviewItem = {
   producerName: string;
@@ -35,12 +41,166 @@ type ScheduleSendMailModalProps = {
   canSend: boolean;
   isSending: boolean;
   onSend: () => void;
+  /**
+   * Resolve schedule rows for the Excel attachment preview when the mail
+   * preview kept rows empty (large Send scopes).
+   */
+  resolveAttachmentRows?: (
+    item: ScheduleSendPreviewItem
+  ) => ProducerFacingScheduleRow[];
+  /**
+   * Fill real rows + mix-count email copy for the active editor (bulk lean
+   * stubs otherwise say “0 ongoing mixes”).
+   */
+  hydratePreviewItem?: (
+    item: ScheduleSendPreviewItem
+  ) => ScheduleSendPreviewItem;
   sendError?: string | null;
   sent?: boolean;
   sentSummary?: string | null;
 };
 
-function ScheduleMailTablePreview({ rows }: { rows: ProducerFacingScheduleRow[] }) {
+/** In-app view of the Excel attachment — same presentation model as the .xlsx. */
+function ScheduleAttachmentViewer({
+  filename,
+  producerName,
+  rows,
+  onClose,
+}: {
+  filename: string;
+  producerName: string;
+  rows: ProducerFacingScheduleRow[];
+  onClose: () => void;
+}) {
+  const presentation = buildScheduleAttachmentPresentation(rows, {
+    producerName,
+  });
+
+  const handleDownload = () => {
+    triggerExcelDownload(
+      filename,
+      generateScheduleExcelAttachment(rows, { producerName })
+    );
+  };
+
+  return (
+    <div className="absolute inset-0 z-20 flex flex-col bg-brand-elevated">
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-brand-line/60 px-5 py-3.5">
+        <div className="min-w-0">
+          <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-brand-ink-tertiary">
+            Email attachment
+          </p>
+          <p className="mt-0.5 truncate text-[13px] font-semibold text-brand-ink">
+            {filename}
+          </p>
+          <p className="mt-0.5 text-[11px] text-brand-ink-tertiary">
+            Exact file producers open from email
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={handleDownload}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-brand-line/70 bg-white px-3 py-1.5 text-[12px] font-semibold text-brand-ink transition hover:border-brand-orange/40 hover:bg-brand-orange-soft/35 hover:text-brand-orange"
+          >
+            <Download className="h-3.5 w-3.5" strokeWidth={2} />
+            Download
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg px-3 py-1.5 text-[12px] font-semibold text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink"
+          >
+            Back to email
+          </button>
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-auto bg-brand-bg/50 p-4">
+        <div className="overflow-hidden rounded-xl border border-brand-line/70 bg-white shadow-[var(--shadow-premium-sm)]">
+          <div className="bg-brand-signature px-4 py-3.5">
+            <p className="text-[15px] font-bold tracking-[-0.02em] text-white">
+              {presentation.title}
+            </p>
+          </div>
+          <div className="bg-brand-blue px-4 py-2.5">
+            <p className="text-[12px] font-semibold text-brand-ink">
+              {presentation.subtitle}
+            </p>
+          </div>
+          <p className="border-b border-brand-line/50 px-4 py-2 text-[11px] text-brand-ink-secondary">
+            {presentation.metaLine}
+          </p>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-max border-collapse text-left">
+              <thead>
+                <tr className="bg-brand-blue-soft">
+                  {presentation.columns.map((column) => (
+                    <th
+                      key={column.key}
+                      className="whitespace-nowrap border-b border-brand-blue/40 px-3 py-2.5 text-[10px] font-bold uppercase tracking-wider text-brand-ink"
+                    >
+                      {column.label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {presentation.rows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={Math.max(presentation.columns.length, 1)}
+                      className="px-3 py-8 text-center text-[12px] text-brand-ink-tertiary"
+                    >
+                      No line items in this attachment.
+                    </td>
+                  </tr>
+                ) : (
+                  presentation.rows.map((row, index) => (
+                    <tr
+                      key={presentation.sourceRows[index]?.recId || index}
+                      className={clsx(
+                        "border-b border-brand-line/40",
+                        index % 2 === 1 ? "bg-brand-surface" : "bg-white"
+                      )}
+                    >
+                      {presentation.columns.map((column) => {
+                        const value = row[column.key] || "";
+                        const isProgram = column.key === "programName";
+                        const isStatus = column.key === "status";
+                        return (
+                          <td
+                            key={column.key}
+                            className={clsx(
+                              "whitespace-nowrap px-3 py-2 text-[12px]",
+                              isProgram && "font-semibold text-brand-ink",
+                              isStatus && "font-semibold text-brand-orange",
+                              !isProgram &&
+                                !isStatus &&
+                                "text-brand-ink-secondary"
+                            )}
+                          >
+                            {value || "-"}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ScheduleMailTablePreview({
+  rows,
+}: {
+  rows: ProducerFacingScheduleRow[];
+}) {
   return (
     <div className="overflow-x-auto rounded-xl border border-brand-line/60 bg-white">
       <table className="w-full min-w-[720px] border-collapse text-left">
@@ -99,9 +259,11 @@ function ScheduleMailTablePreview({ rows }: { rows: ProducerFacingScheduleRow[] 
 function ScheduleMailPreview({
   draft,
   rows,
+  onViewAttachment,
 }: {
   draft: ScheduleMailDraft;
   rows: ProducerFacingScheduleRow[];
+  onViewAttachment?: () => void;
 }) {
   return (
     <div className="overflow-hidden rounded-2xl border border-brand-line/70 bg-white shadow-[var(--shadow-premium-sm)] ring-1 ring-inset ring-brand-line/15">
@@ -136,16 +298,40 @@ function ScheduleMailPreview({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 rounded-xl border border-brand-line/50 bg-brand-orange-soft/20 px-3 py-2.5">
+        <button
+          type="button"
+          onClick={onViewAttachment}
+          disabled={!onViewAttachment}
+          title="View the Excel attachment that will be emailed"
+          className={clsx(
+            "flex w-full items-center gap-2 rounded-xl border border-brand-line/50 bg-brand-orange-soft/20 px-3 py-2.5 text-left transition",
+            onViewAttachment
+              ? "hover:border-brand-orange/40 hover:bg-brand-orange-soft/35 active:scale-[0.995]"
+              : "cursor-default"
+          )}
+        >
           <Paperclip className="h-4 w-4 shrink-0 text-brand-orange" strokeWidth={2} />
-          <span className="min-w-0 truncate text-[12px] font-medium text-brand-ink">
+          <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-brand-ink">
             {draft.attachmentFilename}
           </span>
-        </div>
+          {onViewAttachment ? (
+            <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wide text-brand-orange">
+              View
+            </span>
+          ) : null}
+        </button>
 
         <p className="text-[14px] font-semibold text-brand-ink">{draft.greeting}</p>
         <p className="text-[13px] leading-relaxed text-brand-ink-secondary">{draft.intro}</p>
-        <ScheduleMailTablePreview rows={rows} />
+        {rows.length === 0 ? (
+          <p className="rounded-xl border border-brand-line/50 bg-brand-bg/40 px-3 py-3 text-[12px] leading-relaxed text-brand-ink-secondary">
+            Full schedule table is built per producer when sending (keeps large
+            periods from freezing the browser). Attachment falls back to CSV or a
+            local download if Excel is too large for email.
+          </p>
+        ) : (
+          <ScheduleMailTablePreview rows={rows} />
+        )}
         <p className="text-[13px] leading-relaxed text-brand-ink-secondary">{draft.footer}</p>
         <p className="whitespace-pre-line text-[13px] leading-relaxed text-brand-ink">
           {draft.signature}
@@ -163,12 +349,22 @@ export function ScheduleSendMailModal({
   canSend,
   isSending,
   onSend,
+  resolveAttachmentRows,
+  hydratePreviewItem,
   sendError,
   sent = false,
   sentSummary,
 }: ScheduleSendMailModalProps) {
   const [mounted, setMounted] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [hydratedByName, setHydratedByName] = useState(
+    () => new Map<string, ScheduleSendPreviewItem>()
+  );
+  const [attachmentView, setAttachmentView] = useState<{
+    filename: string;
+    producerName: string;
+    rows: ProducerFacingScheduleRow[];
+  } | null>(null);
 
   useEffect(() => {
     setMounted(true);
@@ -177,6 +373,8 @@ export function ScheduleSendMailModal({
   useEffect(() => {
     if (open) {
       setActiveIndex(0);
+      setAttachmentView(null);
+      setHydratedByName(new Map());
     }
   }, [open, items]);
 
@@ -189,8 +387,28 @@ export function ScheduleSendMailModal({
     };
   }, [open]);
 
-  const activeItem = items[activeIndex] ?? items[0];
+  const stubActiveItem = items[activeIndex] ?? items[0];
+
+  useEffect(() => {
+    if (!open || !stubActiveItem || !hydratePreviewItem) return;
+    if (stubActiveItem.rows.length > 0 && stubActiveItem.mixCount > 0) return;
+    const name = stubActiveItem.producerName;
+    setHydratedByName((prev) => {
+      if (prev.has(name)) return prev;
+      const next = hydratePreviewItem(stubActiveItem);
+      const map = new Map(prev);
+      map.set(name, next);
+      return map;
+    });
+  }, [open, stubActiveItem, hydratePreviewItem]);
+
+  const activeItem = stubActiveItem
+    ? hydratedByName.get(stubActiveItem.producerName) ?? stubActiveItem
+    : undefined;
   const multiple = items.length > 1;
+
+  const itemForTab = (item: ScheduleSendPreviewItem) =>
+    hydratedByName.get(item.producerName) ?? item;
 
   const sendLabel = useMemo(() => {
     if (isSending) return "Sending…";
@@ -277,70 +495,100 @@ export function ScheduleSendMailModal({
 
               {multiple ? (
                 <div className="mb-4 flex flex-wrap gap-1.5">
-                  {items.map((item, index) => (
-                    <button
-                      key={item.producerName}
-                      type="button"
-                      onClick={() => setActiveIndex(index)}
-                      className={clsx(
-                        "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition",
-                        index === activeIndex
-                          ? "bg-brand-signature/12 text-brand-signature ring-1 ring-inset ring-brand-signature/25"
-                          : "bg-brand-bg/80 text-brand-ink-secondary hover:bg-brand-bg"
-                      )}
-                    >
-                      <FileSpreadsheet className="h-3 w-3" strokeWidth={2} />
-                      {item.producerName}
-                      <span className="rounded bg-brand-orange/10 px-1 py-0.5 text-[9px] font-bold tabular-nums text-brand-orange">
-                        {item.mixCount}
-                      </span>
-                    </button>
-                  ))}
+                  {items.map((item, index) => {
+                    const shown = itemForTab(item);
+                    return (
+                      <button
+                        key={item.producerName}
+                        type="button"
+                        onClick={() => setActiveIndex(index)}
+                        className={clsx(
+                          "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition",
+                          index === activeIndex
+                            ? "bg-brand-signature/12 text-brand-signature ring-1 ring-inset ring-brand-signature/25"
+                            : "bg-brand-bg/80 text-brand-ink-secondary hover:bg-brand-bg"
+                        )}
+                      >
+                        <FileSpreadsheet className="h-3 w-3" strokeWidth={2} />
+                        {item.producerName}
+                        <span className="rounded bg-brand-orange/10 px-1 py-0.5 text-[9px] font-bold tabular-nums text-brand-orange">
+                          {shown.rows.length > 0 || shown.mixCount > 0
+                            ? shown.mixCount
+                            : "–"}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               ) : null}
 
               {activeItem ? (
-                <ScheduleMailPreview draft={activeItem.draft} rows={activeItem.rows} />
+                <ScheduleMailPreview
+                  draft={activeItem.draft}
+                  rows={activeItem.rows}
+                  onViewAttachment={() => {
+                    const rows =
+                      activeItem.rows.length > 0
+                        ? activeItem.rows
+                        : resolveAttachmentRows?.(activeItem) ?? [];
+                    setAttachmentView({
+                      filename: activeItem.draft.attachmentFilename,
+                      producerName: activeItem.producerName,
+                      rows,
+                    });
+                  }}
+                />
               ) : null}
             </>
           )}
         </div>
 
-        <div className="flex flex-col border-t border-black/[0.08]">
-          {sent ? (
-            <button
-              type="button"
-              onClick={onClose}
-              className="py-3.5 text-[15px] font-semibold text-brand-signature transition hover:bg-brand-signature/8"
-            >
-              Done
-            </button>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={onSend}
-                disabled={!canSend || isSending}
-                className="inline-flex items-center justify-center gap-2 border-b border-black/[0.08] py-3.5 text-[15px] font-semibold text-brand-signature transition hover:bg-brand-signature/8 disabled:cursor-not-allowed disabled:text-brand-ink-tertiary disabled:hover:bg-transparent"
-              >
-                {isSending ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Send className="h-4 w-4" />
-                )}
-                {sendLabel}
-              </button>
+        {attachmentView ? null : (
+          <div className="flex flex-col border-t border-black/[0.08]">
+            {sent ? (
               <button
                 type="button"
                 onClick={onClose}
-                disabled={isSending}
-                className="py-3.5 text-[15px] font-medium text-brand-ink transition hover:bg-brand-bg disabled:cursor-not-allowed disabled:opacity-50"
+                className="py-3.5 text-[15px] font-semibold text-brand-signature transition hover:bg-brand-signature/8"
               >
-                Cancel
+                Done
               </button>
-            </>
-          )}
-        </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={onSend}
+                  disabled={!canSend || isSending}
+                  className="inline-flex items-center justify-center gap-2 border-b border-black/[0.08] py-3.5 text-[15px] font-semibold text-brand-signature transition hover:bg-brand-signature/8 disabled:cursor-not-allowed disabled:text-brand-ink-tertiary disabled:hover:bg-transparent"
+                >
+                  {isSending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Send className="h-4 w-4" />
+                  )}
+                  {sendLabel}
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  disabled={isSending}
+                  className="py-3.5 text-[15px] font-medium text-brand-ink transition hover:bg-brand-bg disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {attachmentView ? (
+          <ScheduleAttachmentViewer
+            filename={attachmentView.filename}
+            producerName={attachmentView.producerName}
+            rows={attachmentView.rows}
+            onClose={() => setAttachmentView(null)}
+          />
+        ) : null}
       </div>
     </div>,
     document.body

@@ -2,11 +2,12 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import { Send } from "lucide-react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { SchedulePageToolbar } from "@/components/schedule/SchedulePageToolbar";
 import { ScheduleSendPanel } from "@/components/schedule/ScheduleSendPanel";
 import { ScheduleSendToolbar } from "@/components/schedule/ScheduleSendToolbar";
-import { Tabs } from "@/components/ui/Tabs";
+import { SendSchedulePeriodModal } from "@/components/schedule/SendSchedulePeriodModal";
 import { TeamScheduleMatrix } from "@/components/schedule/TeamScheduleMatrix";
 import { TeamScheduleTodayView } from "@/components/schedule/TeamScheduleTodayView";
 import { useAppState } from "@/context/AppStateContext";
@@ -26,13 +27,10 @@ import { collectOrdersBoardCachedOrders } from "@/lib/orders-board-cache";
 import { collectOpenAssignedMixRecords } from "@/lib/producer-assigned-mixes";
 import {
   aggregateColumns,
-  buildScheduleColumnAggregates,
   buildTeamSchedule,
   filterTeamScheduleByStatus,
-  scheduleSendFilterPeriod,
-  sendPeriodLabel,
   statusLabel,
-  type ScheduleSendPeriod,
+  type ScheduleSendPeriodSelection,
   type ScheduleStatusFilter,
   type ScheduleViewRange,
 } from "@/lib/schedule-view";
@@ -125,17 +123,21 @@ function SchedulePageContent() {
   const [pageTab, setPageTab] = useState<SchedulePageTab>("view");
   const [selectedEditor, setSelectedEditor] = useState("all");
   const [selectedSendEditor, setSelectedSendEditor] = useState("all");
+  const [sendPeriodModalOpen, setSendPeriodModalOpen] = useState(false);
+  const [sendPeriod, setSendPeriod] =
+    useState<ScheduleSendPeriodSelection | null>(null);
   const [pulse, setPulse] = useState<DashboardPulseApi | null>(
     () => readDashboardPulseCache()
   );
   // Send Schedule needs real Assigned Orders + live MTD (program/invoice).
-  // View Schedule stays on pulse stubs for egress.
+  // Board view stays on pulse stubs for egress.
+  const sendActive = pageTab === "send" && Boolean(sendPeriod);
   const {
     bookingRecords: sendHydratedBookings,
     conflictOrders: sendAssignedOrders,
-  } = useOpenAssignedBookings(pageTab === "send", { alwaysFetch: true });
+  } = useOpenAssignedBookings(sendActive, { alwaysFetch: true });
 
-  // View Schedule: slim pulse open_bookings (same as Dashboard capacity) —
+  // Board view: slim pulse open_bookings (same as Dashboard capacity) —
   // never pull full GET /api/mtd?scope=live on every Schedule visit.
   useEffect(() => {
     if (pageTab !== "view") return;
@@ -157,17 +159,16 @@ function SchedulePageContent() {
 
   // Send Schedule needs program/invoice detail — hydrate live MTD once then.
   useEffect(() => {
-    if (pageTab !== "send") return;
+    if (!sendActive) return;
     void ensureLiveMtdLoaded().catch(() => {
       /* keep pulse / SWR */
     });
-  }, [pageTab, ensureLiveMtdLoaded]);
+  }, [sendActive, ensureLiveMtdLoaded]);
 
   const [view, setView] = useState<ScheduleViewRange>(() => {
     if (viewParam === "today") return "today";
     return "week";
   });
-  const [sendView, setSendView] = useState<ScheduleSendPeriod>("complete");
   const [sendSortBy, setSendSortBy] = useState<MTDSortBy>("newest");
 
   useEffect(() => {
@@ -245,8 +246,8 @@ function SchedulePageContent() {
     [currentDate]
   );
 
-  // Orders-tab Assigned + MTD mixes. View uses pulse (both sources) + any
-  // in-memory board/MTD rows — no full live-MTD hydrate. Send uses hydrate.
+  // Orders-tab Assigned + MTD mixes. Board uses pulse + in-memory rows.
+  // Send uses hydrate after period confirm.
   const scheduleBookings = useMemo(() => {
     const orders = mergeOrdersForSchedule(
       activeOrders,
@@ -254,13 +255,13 @@ function SchedulePageContent() {
       collectOrdersBoardCachedOrders()
     );
     const fromMemory = collectOpenAssignedMixRecords(orders, mtdRecords);
-    if (pageTab === "send") {
+    if (sendActive) {
       return mergeScheduleBookings(fromMemory, sendHydratedBookings);
     }
     const pulseStubs = openBookingsToStubMtd(pulse?.open_bookings);
     return mergeScheduleBookings(fromMemory, pulseStubs);
   }, [
-    pageTab,
+    sendActive,
     activeOrders,
     allOrders,
     mtdRecords,
@@ -313,11 +314,6 @@ function SchedulePageContent() {
     [teamRows, anchorDate]
   );
 
-  const columnAggregates = useMemo(
-    () => buildScheduleColumnAggregates(view, anchorDate),
-    [view, anchorDate]
-  );
-
   const offToday = useMemo(() => {
     const todayKey = todayIso();
     let count = 0;
@@ -328,30 +324,26 @@ function SchedulePageContent() {
     return count;
   }, [teamRows]);
 
-  const sendFilterPeriod = useMemo(
-    () => scheduleSendFilterPeriod(sendView, anchorDate),
-    [sendView, anchorDate]
-  );
+  const sendFilterPeriod = sendPeriod?.range ?? null;
 
-  // Send: every assigned mix in period (any category / subtype).
+  // Send: every assigned mix overlapping the confirmed continuous period.
   const sendProducerNames = useMemo(() => {
+    if (!sendFilterPeriod) return [];
     const eligibleRecords = scheduleBookings.filter((rec) =>
       isEligibleProducerScheduleRecord(rec)
     );
     const set = new Set<string>();
     for (const r of eligibleRecords) {
       if (!r.assignedProducer) continue;
-      if (sendFilterPeriod) {
-        const recStart = r.mixStartDate || r.completedAt || "";
-        const recEnd = r.mixEndDate || r.mixStartDate || r.completedAt || "";
-        if (
-          !doDateRangesOverlap(
-            { start: recStart, end: recEnd },
-            sendFilterPeriod
-          )
-        ) {
-          continue;
-        }
+      const recStart = r.mixStartDate || r.completedAt || "";
+      const recEnd = r.mixEndDate || r.mixStartDate || r.completedAt || "";
+      if (
+        !doDateRangesOverlap(
+          { start: recStart, end: recEnd },
+          sendFilterPeriod
+        )
+      ) {
+        continue;
       }
       const prodObj = findProducerByAssignmentKey(r.assignedProducer, producers);
       const name = prodObj?.name || r.assignedProducer;
@@ -388,27 +380,47 @@ function SchedulePageContent() {
         compact
         title="Producer Schedule"
         subtitle={
-          pageTab === "view"
-            ? "Team availability, bookings, and available capacity"
-            : "Filter producers, preview schedules, and download to send"
+          sendActive
+            ? undefined
+            : "Team availability, bookings, and available capacity"
         }
-        tabs={
-          <Tabs
-            accent="orange"
-            value={pageTab}
-            onChange={(value) => setPageTab(value as SchedulePageTab)}
-            options={[
-              { value: "view", label: "View Schedule" },
-              {
-                value: "send",
-                label: "Send Schedule",
-                count: sendProducerNames.length || undefined,
-              },
-            ]}
-          />
+        headerActions={
+          <div className="flex flex-wrap items-center gap-2">
+            {sendActive ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setPageTab("view");
+                  setSendPeriod(null);
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-brand-line/70 bg-white px-3 text-[13px] font-semibold text-brand-ink shadow-sm transition hover:border-brand-line hover:bg-brand-bg/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-orange/20"
+                title="Back to schedule board"
+              >
+                <span>Back to Schedule</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setSendPeriodModalOpen(true)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-brand-line/70 bg-white px-3 text-[13px] font-semibold text-brand-ink shadow-sm transition hover:border-brand-line hover:bg-brand-bg/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-orange/20"
+                title="Send producer schedules"
+              >
+                <Send className="h-4 w-4" strokeWidth={2} />
+                <span>Send Schedule</span>
+              </button>
+            )}
+          </div>
         }
         toolbar={
-          pageTab === "view" ? (
+          sendActive ? (
+            <ScheduleSendToolbar
+              producers={producers}
+              selectedSendEditor={selectedSendEditor}
+              onSelectedSendEditorChange={setSelectedSendEditor}
+              sortBy={sendSortBy}
+              onSortByChange={setSendSortBy}
+            />
+          ) : (
             <SchedulePageToolbar
               form={form}
               cheerSubtype={cheerSubtype}
@@ -429,40 +441,12 @@ function SchedulePageContent() {
               onViewChange={setView}
               onStatusFilterChange={setStatusFilter}
             />
-          ) : (
-            <ScheduleSendToolbar
-              producers={producers}
-              selectedSendEditor={selectedSendEditor}
-              onSelectedSendEditorChange={setSelectedSendEditor}
-              sendView={sendView}
-              onSendViewChange={setSendView}
-              sortBy={sendSortBy}
-              onSortByChange={setSendSortBy}
-            />
           )
         }
       />
 
       <div className="min-h-0 flex-1 overflow-auto px-2 pb-6 pt-5 lg:px-3">
-        {pageTab === "view" ? (
-          view === "today" ? (
-            <TeamScheduleTodayView
-              rows={teamRows}
-              date={anchorDate}
-              emptyMessage={emptyMessage}
-              className="w-full"
-            />
-          ) : (
-            <TeamScheduleMatrix
-              rows={teamRows}
-              columns={columns}
-              range={view}
-              statusFilter={statusFilter}
-              emptyMessage={emptyMessage}
-              className="w-full"
-            />
-          )
-        ) : (
+        {sendActive && sendPeriod ? (
           <ScheduleSendPanel
             producerNames={sendProducerNames}
             categoryProducers={producers}
@@ -470,13 +454,37 @@ function SchedulePageContent() {
             mtdRecords={mtdRecords}
             allOrders={sendOrders}
             producers={producers}
-            filterPeriod={sendFilterPeriod}
-            sendView={sendView}
+            sendPeriod={sendPeriod}
             sortBy={sendSortBy}
+          />
+        ) : view === "today" ? (
+          <TeamScheduleTodayView
+            rows={teamRows}
+            date={anchorDate}
+            emptyMessage={emptyMessage}
+            className="w-full"
+          />
+        ) : (
+          <TeamScheduleMatrix
+            rows={teamRows}
+            columns={columns}
+            range={view}
+            statusFilter={statusFilter}
+            emptyMessage={emptyMessage}
+            className="w-full"
           />
         )}
       </div>
 
+      <SendSchedulePeriodModal
+        open={sendPeriodModalOpen}
+        onClose={() => setSendPeriodModalOpen(false)}
+        onConfirm={(selection) => {
+          setSendPeriod(selection);
+          setSendPeriodModalOpen(false);
+          setPageTab("send");
+        }}
+      />
     </div>
   );
 }

@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { AlertCircle, Download, Loader2, Send } from "lucide-react";
 import { ProducerSchedulePreview } from "@/components/schedule/ProducerSchedulePreview";
+import { SendDownloadConfirmModal } from "@/components/payroll/SendDownloadConfirmModal";
 import {
   ScheduleSendMailModal,
   type ScheduleSendPreviewItem,
@@ -17,6 +18,7 @@ import { datedExcelFilename, triggerExcelDownload } from "@/lib/csv-download";
 import {
   getProducerFacingScheduleRows,
   producerFacingScheduleRowsToCsv,
+  type ProducerFacingScheduleRow,
 } from "@/lib/export-csv";
 import {
   buildScheduleMailDraft,
@@ -26,13 +28,22 @@ import {
   stringToBase64,
 } from "@/lib/producer-schedule-mail";
 import { findProducerByAssignmentKey } from "@/lib/editor-assignment";
-import type { MTDSortBy } from "@/lib/mtd-filters";
-import { sortScheduleSendProducerNames } from "@/lib/schedule-send-sort";
-import { pickStatementMailAttachment } from "@/lib/statement-scale";
+import { MTD_SORT_BY_OPTIONS, type MTDSortBy } from "@/lib/mtd-filters";
+import {
+  sortScheduleSendProducerNames,
+  sortScheduleSendProducerNamesLean,
+} from "@/lib/schedule-send-sort";
+import {
+  pickStatementMailAttachment,
+  shouldBuildStatementRowsEagerly,
+  shouldConfirmBulkStatementSend,
+} from "@/lib/statement-scale";
 import type { MTDRecord, Order, Producer } from "@/types";
+import { formatCompactDateRange } from "@/lib/dates";
 import {
   sendPeriodLabel,
-  type ScheduleSendPeriod,
+  sendPeriodModeLabel,
+  type ScheduleSendPeriodSelection,
 } from "@/lib/schedule-view";
 
 type ScheduleSendPanelProps = {
@@ -44,8 +55,7 @@ type ScheduleSendPanelProps = {
   mtdRecords: MTDRecord[];
   allOrders: Order[];
   producers: Producer[];
-  filterPeriod?: { start: string; end: string };
-  sendView: ScheduleSendPeriod;
+  sendPeriod: ScheduleSendPeriodSelection;
   sortBy?: MTDSortBy;
 };
 
@@ -102,10 +112,10 @@ export function ScheduleSendPanel({
   mtdRecords,
   allOrders,
   producers,
-  filterPeriod,
-  sendView,
+  sendPeriod,
   sortBy = "newest",
 }: ScheduleSendPanelProps) {
+  const filterPeriod = sendPeriod.range;
   const { token, isViewOnly } = useAuth();
   const { emailTemplates } = useAppEmailTemplates();
   const [gmailConnected, setGmailConnected] = useState(false);
@@ -113,8 +123,11 @@ export function ScheduleSendPanel({
   const [loadingGmail, setLoadingGmail] = useState(true);
   const [isSending, setIsSending] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
+  const [downloadConfirmOpen, setDownloadConfirmOpen] = useState(false);
   const [feedback, setFeedback] = useState<SendFeedback | null>(null);
   const [mailModalOpen, setMailModalOpen] = useState(false);
+  /** null = toolbar targets (Send all); otherwise one/few names from preview. */
+  const [modalTargets, setModalTargets] = useState<string[] | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
   const [sentSummary, setSentSummary] = useState<string | null>(null);
@@ -152,21 +165,20 @@ export function ScheduleSendPanel({
     };
   }, [token]);
 
-  // One collect for all producers — every category / subtype in period.
-  const allFacingRows = useMemo(
-    () =>
-      getProducerFacingScheduleRows(
-        mtdRecords,
-        allOrders,
-        producers,
-        undefined,
-        filterPeriod
-      ),
-    [mtdRecords, allOrders, producers, filterPeriod]
-  );
+  // Tiny scopes build every producer up front; larger Send stays on-demand
+  // so Fluid CPU does not rebuild N schedules before the user expands a card.
+  const buildEagerly = shouldBuildStatementRowsEagerly(producerNames.length);
 
   const rowsByProducer = useMemo(() => {
-    const map = new Map<string, typeof allFacingRows>();
+    const map = new Map<string, ProducerFacingScheduleRow[]>();
+    if (!buildEagerly) return map;
+    const allFacingRows = getProducerFacingScheduleRows(
+      mtdRecords,
+      allOrders,
+      producers,
+      undefined,
+      filterPeriod
+    );
     for (const row of allFacingRows) {
       const name = row.assignedProducer;
       const list = map.get(name);
@@ -174,10 +186,47 @@ export function ScheduleSendPanel({
       else map.set(name, [row]);
     }
     return map;
-  }, [allFacingRows]);
+  }, [buildEagerly, mtdRecords, allOrders, producers, filterPeriod]);
 
-  // Same rows as the preview/CSV: producers with mixes, ordered by Sort.
+  const rowCacheRef = useRef(new Map<string, ProducerFacingScheduleRow[]>());
+  useEffect(() => {
+    rowCacheRef.current = new Map();
+  }, [filterPeriod.start, filterPeriod.end, mtdRecords, allOrders]);
+
+  const getRowsForProducer = useCallback(
+    (name: string) => {
+      if (buildEagerly) return rowsByProducer.get(name) ?? [];
+      const cached = rowCacheRef.current.get(name);
+      if (cached) return cached;
+      const rows = getProducerFacingScheduleRows(
+        mtdRecords,
+        allOrders,
+        producers,
+        name,
+        filterPeriod
+      );
+      if (rowCacheRef.current.size >= 2) {
+        const oldest = rowCacheRef.current.keys().next().value;
+        if (oldest !== undefined) rowCacheRef.current.delete(oldest);
+      }
+      rowCacheRef.current.set(name, rows);
+      return rows;
+    },
+    [
+      buildEagerly,
+      rowsByProducer,
+      mtdRecords,
+      allOrders,
+      producers,
+      filterPeriod,
+    ]
+  );
+
+  // Parent already scoped names to the period; deferral skips N× row builds.
   const scopedProducerNames = useMemo(() => {
+    if (!buildEagerly) {
+      return sortScheduleSendProducerNamesLean(producerNames, sortBy);
+    }
     const withRows = new Set(
       [...rowsByProducer.keys()].map((name) => name.toUpperCase())
     );
@@ -186,7 +235,7 @@ export function ScheduleSendPanel({
       rowsByProducer,
       sortBy
     );
-  }, [producerNames, rowsByProducer, sortBy]);
+  }, [buildEagerly, producerNames, rowsByProducer, sortBy]);
 
   const targetProducerNames = useMemo(() => {
     if (viewingAll) return scopedProducerNames;
@@ -202,27 +251,27 @@ export function ScheduleSendPanel({
   const canExport = targetCount > 0;
   const canSend = canExport && gmailConnected && !isViewOnly && !isSending;
   const onScheduleCount = scopedProducerNames.length;
+  const activeSendTargets = modalTargets ?? targetProducerNames;
   const activeProducerName = viewingAll
     ? scopedProducerNames[0] ?? ""
     : targetProducerNames[0] ?? "";
 
-  const mixCountByProducer = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const name of producerNames) {
-      counts.set(name, rowsByProducer.get(name)?.length ?? 0);
-    }
-    return counts;
-  }, [producerNames, rowsByProducer]);
-
-  const periodLabel = sendPeriodLabel(sendView);
+  const periodLabel = sendPeriodLabel(sendPeriod);
+  const periodRangeLabel = formatCompactDateRange(
+    sendPeriod.range.start,
+    sendPeriod.range.end
+  );
 
   const previewItems = useMemo<ScheduleSendPreviewItem[]>(() => {
-    return targetProducerNames.flatMap((producerName) => {
+    // Bulk send: draft-only stubs so we don’t build every schedule up front.
+    // Small send (≤3) always materializes real rows + mix counts.
+    const leanPreview = !buildEagerly && activeSendTargets.length > 3;
+    return activeSendTargets.flatMap((producerName) => {
       const producer = resolveSendProducer(producerName, producers);
       if (!producer) return [];
 
-      const rows = rowsByProducer.get(producerName) ?? [];
-      const mixCount = rows.length;
+      const rows = leanPreview ? [] : getRowsForProducer(producerName);
+      const mixCount = leanPreview ? 0 : rows.length;
       const draft = buildScheduleMailDraft(
         producer,
         mixCount,
@@ -241,24 +290,57 @@ export function ScheduleSendPanel({
       ];
     });
   }, [
-    targetProducerNames,
+    activeSendTargets,
     producers,
-    rowsByProducer,
+    getRowsForProducer,
+    buildEagerly,
     categoryLabel,
     emailTemplates.producer_schedule,
   ]);
 
   const missingEmailNames = useMemo(
     () =>
-      targetProducerNames.filter(
+      activeSendTargets.filter(
         (name) => !producerHasSendEmail(resolveSendProducer(name, producers))
       ),
-    [targetProducerNames, producers]
+    [activeSendTargets, producers]
   );
 
   const sendableProducerNames = useMemo(
-    () => targetProducerNames.filter((name) => !missingEmailNames.includes(name)),
-    [targetProducerNames, missingEmailNames]
+    () => activeSendTargets.filter((name) => !missingEmailNames.includes(name)),
+    [activeSendTargets, missingEmailNames]
+  );
+
+  const resolveAttachmentRows = useCallback(
+    (item: ScheduleSendPreviewItem) => getRowsForProducer(item.producerName),
+    [getRowsForProducer]
+  );
+
+  /** Fill real rows + mix-count copy for the editor currently shown in the mail modal. */
+  const hydratePreviewItem = useCallback(
+    (item: ScheduleSendPreviewItem): ScheduleSendPreviewItem => {
+      if (item.rows.length > 0 && item.mixCount > 0) return item;
+      const producer = resolveSendProducer(item.producerName, producers);
+      if (!producer) return item;
+      const rows = getRowsForProducer(item.producerName);
+      return {
+        ...item,
+        rows,
+        mixCount: rows.length,
+        draft: buildScheduleMailDraft(
+          producer,
+          rows.length,
+          categoryLabel,
+          emailTemplates.producer_schedule
+        ),
+      };
+    },
+    [
+      producers,
+      getRowsForProducer,
+      categoryLabel,
+      emailTemplates.producer_schedule,
+    ]
   );
 
   const downloadTargets = useCallback(
@@ -272,11 +354,11 @@ export function ScheduleSendPanel({
 
       setIsDownloading(true);
       try {
-        // Reuse preview rows (no N× full re-scan). Stagger so bulk download
-        // does not freeze the tab or trip the browser's multi-download block.
+        // Browser-only xlsx from on-demand rows — no Vercel/Supabase hit.
+        // Stagger so bulk download does not freeze the tab.
         for (let i = 0; i < targets.length; i += 1) {
           const targetName = targets[i];
-          const rows = rowsByProducer.get(targetName) ?? [];
+          const rows = getRowsForProducer(targetName);
           triggerExcelDownload(
             datedExcelFilename(`Schedule_${targetName.replace(/\s+/g, "_")}`),
             generateScheduleExcelAttachment(rows, {
@@ -293,12 +375,42 @@ export function ScheduleSendPanel({
         setIsDownloading(false);
       }
     },
-    [rowsByProducer]
+    [getRowsForProducer]
   );
 
   const handleDownload = useCallback(() => {
-    void downloadTargets(targetProducerNames);
+    setDownloadConfirmOpen(true);
+  }, []);
+
+  const confirmDownload = useCallback(async () => {
+    setDownloadConfirmOpen(false);
+    await downloadTargets(targetProducerNames);
   }, [downloadTargets, targetProducerNames]);
+
+  const downloadFilterLines = useMemo(() => {
+    const producerValue = viewingAll
+      ? `All producers (${targetCount})`
+      : activeProducerName || "Selected producer";
+    const sortLabel =
+      MTD_SORT_BY_OPTIONS.find((opt) => opt.value === sortBy)?.label ?? "Newest";
+    return [
+      { label: "Period", value: `${sendPeriodModeLabel(sendPeriod.mode)} · ${periodRangeLabel}` },
+      { label: "Producer", value: producerValue },
+      { label: "Includes", value: "Ongoing mixes overlapping this range" },
+      { label: "Sort", value: sortLabel },
+      {
+        label: "Files",
+        value: `${targetCount} Excel file${targetCount === 1 ? "" : "s"}`,
+      },
+    ];
+  }, [
+    viewingAll,
+    targetCount,
+    activeProducerName,
+    sortBy,
+    sendPeriod.mode,
+    periodRangeLabel,
+  ]);
 
   const sendScheduleToProducer = useCallback(
     async (producerName: string) => {
@@ -309,7 +421,7 @@ export function ScheduleSendPanel({
         );
       }
 
-      const rows = rowsByProducer.get(producerName) ?? [];
+      const rows = getRowsForProducer(producerName);
       const mixCount = rows.length;
       const draft = buildScheduleMailDraft(
         producer,
@@ -365,7 +477,7 @@ export function ScheduleSendPanel({
     },
     [
       producers,
-      rowsByProducer,
+      getRowsForProducer,
       categoryLabel,
       token,
       emailTemplates.producer_schedule,
@@ -424,34 +536,52 @@ export function ScheduleSendPanel({
     [canSend, sendScheduleToProducer]
   );
 
+  const openSendModalFor = useCallback(
+    (names: string[]) => {
+      setFeedback(null);
+      const missing = names.filter(
+        (name) => !producerHasSendEmail(resolveSendProducer(name, producers))
+      );
+      const sendable = names.filter((name) => !missing.includes(name));
+      if (sendable.length === 0) {
+        setFeedback({
+          type: "error",
+          message: formatMissingEmailMessage(missing),
+        });
+        return;
+      }
+      if (missing.length > 0) {
+        setFeedback({
+          type: "warning",
+          message: `Sending ${sendable.length} of ${names.length}. ${formatMissingEmailMessage(missing)}`,
+        });
+      }
+      setModalTargets(sendable);
+      setSendError(null);
+      setSent(false);
+      setSentSummary(null);
+      setMailModalOpen(true);
+    },
+    [producers]
+  );
+
   const openSendModal = useCallback(() => {
-    setFeedback(null);
-    if (sendableProducerNames.length === 0) {
-      setFeedback({
-        type: "error",
-        message: formatMissingEmailMessage(missingEmailNames),
-      });
-      return;
+    if (
+      typeof window !== "undefined" &&
+      shouldConfirmBulkStatementSend(targetProducerNames.length)
+    ) {
+      const ok = window.confirm(
+        `Send ${targetProducerNames.length} schedules? Emails go one at a time. Oversized Excel attachments fall back to CSV or a local download.`
+      );
+      if (!ok) return;
     }
-    if (missingEmailNames.length > 0) {
-      setFeedback({
-        type: "warning",
-        message: `Sending ${sendableProducerNames.length} of ${targetProducerNames.length}. ${formatMissingEmailMessage(missingEmailNames)}`,
-      });
-    }
-    setSendError(null);
-    setSent(false);
-    setSentSummary(null);
-    setMailModalOpen(true);
-  }, [
-    missingEmailNames,
-    sendableProducerNames,
-    targetProducerNames.length,
-  ]);
+    openSendModalFor(targetProducerNames);
+  }, [openSendModalFor, targetProducerNames]);
 
   const closeSendModal = useCallback(() => {
     if (isSending) return;
     setMailModalOpen(false);
+    setModalTargets(null);
     setSendError(null);
     setSent(false);
     setSentSummary(null);
@@ -459,16 +589,14 @@ export function ScheduleSendPanel({
   }, [isSending]);
 
   const handleConfirmSend = useCallback(() => {
-    void handleSendTargets(sendableProducerNames);
-  }, [handleSendTargets, sendableProducerNames]);
+    void handleSendTargets(activeSendTargets);
+  }, [handleSendTargets, activeSendTargets]);
 
   const sendDisabledReason = isViewOnly
     ? "View-only users cannot send email"
     : !gmailConnected
       ? "Connect Gmail in Settings first"
-      : sendableProducerNames.length === 0
-        ? formatMissingEmailMessage(missingEmailNames)
-        : undefined;
+      : undefined;
 
   const downloadLabel = viewingAll ? "Download all" : "Download";
   const sendLabel = viewingAll ? "Send all" : "Send";
@@ -478,10 +606,30 @@ export function ScheduleSendPanel({
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {canExport ? (
           <div className="mb-4 shrink-0 space-y-3 border-b border-brand-line/60 pb-4">
-            <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-brand-ink">
-              Schedule of {onScheduleCount} producer
-              {onScheduleCount === 1 ? "" : "s"}
-            </h2>
+            <div className="min-w-0 space-y-1.5">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-brand-ink-tertiary">
+                Results for {sendPeriodModeLabel(sendPeriod.mode)} only
+              </p>
+              <h2 className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[15px] font-semibold tracking-[-0.01em] text-brand-ink">
+                <span className="text-[12px] font-semibold uppercase tracking-[0.06em] text-brand-ink-tertiary">
+                  {sendPeriodModeLabel(sendPeriod.mode)}
+                </span>
+                <span>{periodRangeLabel}</span>
+              </h2>
+              <p className="text-[12px] leading-relaxed text-brand-ink-secondary">
+                Showing ongoing mixes that overlap this continuous date range.
+                {!viewingAll && activeProducerName ? (
+                  <>
+                    {" "}
+                    Viewing{" "}
+                    <span className="font-semibold text-brand-ink">
+                      {activeProducerName}
+                    </span>
+                    .
+                  </>
+                ) : null}
+              </p>
+            </div>
 
             <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
               <p className="min-w-0 text-[12px] leading-relaxed text-brand-ink-secondary">
@@ -494,22 +642,8 @@ export function ScheduleSendPanel({
                 </span>{" "}
                 {categoryLabel
                   ? `${categoryLabel} producers`
-                  : "Producers"}{" "}
-                have mixes on this schedule
-                {filterPeriod
-                  ? ` overlapping ${periodLabel.toLowerCase()} (${filterPeriod.start} - ${filterPeriod.end})`
-                  : ` (${periodLabel.toLowerCase()})`}
-                .
-                {!viewingAll && activeProducerName ? (
-                  <>
-                    {" "}
-                    Viewing{" "}
-                    <span className="font-semibold text-brand-ink">
-                      {activeProducerName}
-                    </span>
-                    .
-                  </>
-                ) : null}
+                  : "producers"}{" "}
+                have mixes in this period.
               </p>
 
               <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -624,6 +758,17 @@ export function ScheduleSendPanel({
               producers={producers}
               filterPeriod={filterPeriod}
               sortBy={sortBy}
+              deferRows={!buildEagerly}
+              onSendToProducer={(name) => openSendModalFor([name])}
+              canSendToProducer={canSend}
+              isSending={isSending}
+              sendDisabledReason={
+                isViewOnly
+                  ? "View-only users cannot send email"
+                  : !gmailConnected
+                    ? "Connect Gmail in Settings first"
+                    : undefined
+              }
             />
           ) : (
             <div className="flex items-start gap-2.5 rounded-xl border border-brand-warning/25 bg-brand-warning/8 px-3.5 py-3">
@@ -635,14 +780,28 @@ export function ScheduleSendPanel({
                   No schedules to send
                 </p>
                 <p className="mt-1 text-[12px] leading-relaxed text-brand-ink-secondary">
-                  No ongoing mixes in {periodLabel.toLowerCase()}. Adjust the
-                  producer or send period, then try again.
+                  No ongoing mixes overlapping {periodRangeLabel}. Go back and
+                  choose another period, or adjust the producer filter.
                 </p>
               </div>
             </div>
           )}
         </div>
       </div>
+
+      <SendDownloadConfirmModal
+        open={downloadConfirmOpen}
+        title={viewingAll ? "Download all schedules?" : "Download schedule?"}
+        fileCount={targetCount}
+        filters={downloadFilterLines}
+        confirming={isDownloading}
+        onClose={() => {
+          if (!isDownloading) setDownloadConfirmOpen(false);
+        }}
+        onConfirm={() => {
+          void confirmDownload();
+        }}
+      />
 
       <ScheduleSendMailModal
         open={mailModalOpen}
@@ -652,6 +811,8 @@ export function ScheduleSendPanel({
         canSend={canSend && sendableProducerNames.length > 0}
         isSending={isSending}
         onSend={handleConfirmSend}
+        resolveAttachmentRows={resolveAttachmentRows}
+        hydratePreviewItem={hydratePreviewItem}
         sendError={sendError}
         sent={sent}
         sentSummary={sentSummary}

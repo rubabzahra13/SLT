@@ -16,10 +16,215 @@ import { isMTDRecord } from "@/lib/mtd-filters";
 
 export type ScheduleViewRange = "today" | "week" | "month" | "90days" | "6months";
 
-/** Send Schedule period: complete = all ongoing mixes (no date window). */
+/**
+ * Send Schedule period: one continuous window (no gaps).
+ * Rolling weeks from today; calendar months for month / 3 / 6.
+ */
 export type ScheduleSendPeriod =
-  | "complete"
-  | Exclude<ScheduleViewRange, "today">;
+  | "1_week"
+  | "3_weeks"
+  | "month"
+  | "3_months"
+  | "6_months";
+
+export type ScheduleSendPeriodSelection = {
+  mode: ScheduleSendPeriod;
+  /** Inclusive continuous ISO range. */
+  range: { start: string; end: string };
+};
+
+export const SCHEDULE_SEND_PERIOD_OPTIONS: {
+  value: ScheduleSendPeriod;
+  label: string;
+  hint: string;
+}[] = [
+  { value: "1_week", label: "1 week", hint: "Pick a 7-day window" },
+  { value: "3_weeks", label: "3 weeks", hint: "Pick a 21-day window" },
+  { value: "month", label: "Month", hint: "Pick a month by name" },
+  { value: "3_months", label: "3 months", hint: "Pick 3 months by name" },
+  { value: "6_months", label: "6 months", hint: "Pick 6 months by name" },
+];
+
+/** Absolute month index for sorting / contiguity checks (year * 12 + monthIndex). */
+export function scheduleSendMonthAbsoluteIndex(
+  year: number,
+  monthIndex: number
+): number {
+  return year * 12 + monthIndex;
+}
+
+export function parseScheduleSendMonthKey(
+  key: string
+): { year: number; monthIndex: number } | null {
+  const match = /^(\d{4})-(\d{2})$/.exec(key.slice(0, 7));
+  if (!match) return null;
+  const year = Number(match[1]);
+  const monthIndex = Number(match[2]) - 1;
+  if (!Number.isFinite(year) || monthIndex < 0 || monthIndex > 11) return null;
+  return { year, monthIndex };
+}
+
+export function formatScheduleSendMonthKey(
+  year: number,
+  monthIndex: number
+): string {
+  const date = new Date(year, monthIndex, 1);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+}
+
+/** True when keys form one continuous calendar-month run (any order). */
+export function areScheduleSendMonthKeysContiguous(keys: string[]): boolean {
+  if (keys.length <= 1) return true;
+  const abs = keys
+    .map((key) => {
+      const parsed = parseScheduleSendMonthKey(key);
+      return parsed
+        ? scheduleSendMonthAbsoluteIndex(parsed.year, parsed.monthIndex)
+        : null;
+    })
+    .filter((value): value is number => value != null)
+    .sort((a, b) => a - b);
+  if (abs.length !== keys.length) return false;
+  for (let i = 1; i < abs.length; i += 1) {
+    if (abs[i] !== abs[i - 1] + 1) return false;
+  }
+  return true;
+}
+
+/** Month keys covered by an inclusive ISO date range (by calendar month). */
+export function scheduleSendMonthKeysInRange(
+  start: string,
+  end: string
+): string[] {
+  if (!start || !end) return [];
+  const startY = Number(start.slice(0, 4));
+  const startM = Number(start.slice(5, 7)) - 1;
+  const endY = Number(end.slice(0, 4));
+  const endM = Number(end.slice(5, 7)) - 1;
+  if (
+    !Number.isFinite(startY) ||
+    !Number.isFinite(startM) ||
+    !Number.isFinite(endY) ||
+    !Number.isFinite(endM)
+  ) {
+    return [];
+  }
+  const keys: string[] = [];
+  let y = startY;
+  let m = startM;
+  while (y < endY || (y === endY && m <= endM)) {
+    keys.push(formatScheduleSendMonthKey(y, m));
+    m += 1;
+    if (m > 11) {
+      m = 0;
+      y += 1;
+    }
+  }
+  return keys;
+}
+
+/** Inclusive day span for week modes (start + N). Null for calendar-month modes. */
+export function scheduleSendPeriodMaxSpanDays(
+  mode: ScheduleSendPeriod
+): number | null {
+  if (mode === "1_week") return 6;
+  if (mode === "3_weeks") return 20;
+  return null;
+}
+
+/** How many calendar months the continuous window covers. */
+export function scheduleSendPeriodMonthCount(
+  mode: ScheduleSendPeriod
+): number | null {
+  if (mode === "month") return 1;
+  if (mode === "3_months") return 3;
+  if (mode === "6_months") return 6;
+  return null;
+}
+
+export const SCHEDULE_SEND_MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+] as const;
+
+export type ScheduleSendMonthOption = {
+  key: string;
+  year: number;
+  monthIndex: number;
+  label: string;
+  shortLabel: string;
+};
+
+/**
+ * Named month chips for Month / 3 months / 6 months pickers.
+ * Covers a few months back through enough forward starts for a 6-month block.
+ */
+export function listScheduleSendMonthOptions(
+  anchorDate = new Date(),
+  monthCount = 1
+): ScheduleSendMonthOption[] {
+  const anchor = new Date(anchorDate);
+  anchor.setHours(0, 0, 0, 0);
+  const startOffset = -2;
+  const endOffset = 11;
+  const options: ScheduleSendMonthOption[] = [];
+  for (let offset = startOffset; offset <= endOffset; offset += 1) {
+    const date = new Date(anchor.getFullYear(), anchor.getMonth() + offset, 1);
+    const year = date.getFullYear();
+    const monthIndex = date.getMonth();
+    const name = SCHEDULE_SEND_MONTH_NAMES[monthIndex];
+    options.push({
+      key: `${year}-${String(monthIndex + 1).padStart(2, "0")}`,
+      year,
+      monthIndex,
+      label: `${name} ${year}`,
+      shortLabel: `${name.slice(0, 3)} ${year}`,
+    });
+  }
+  // Drop starts whose full block would begin more than ~a year out — keep list tight.
+  void monthCount;
+  return options;
+}
+
+/**
+ * Continuous month block: 1st of the start month through the last day of the
+ * final month. When that final month is the current calendar month, end caps
+ * at today (1st → today); otherwise end is the month’s last day.
+ */
+export function buildScheduleSendMonthBlockRange(
+  year: number,
+  monthIndex: number,
+  monthCount: number,
+  today = new Date()
+): { start: string; end: string } {
+  const start = new Date(year, monthIndex, 1);
+  start.setHours(0, 0, 0, 0);
+  const lastDay = new Date(year, monthIndex + monthCount, 0);
+  lastDay.setHours(0, 0, 0, 0);
+  const startIso = toLocalIsoDate(start);
+  let endIso = toLocalIsoDate(lastDay);
+  const todayDate = new Date(today);
+  todayDate.setHours(0, 0, 0, 0);
+  const todayIsoStr = toLocalIsoDate(todayDate);
+  const endIsCurrentMonth =
+    lastDay.getFullYear() === todayDate.getFullYear() &&
+    lastDay.getMonth() === todayDate.getMonth();
+  // Current final month: 1st → today. Past/future final months: 1st → last day.
+  if (endIsCurrentMonth) {
+    endIso = todayIsoStr;
+  }
+  return { start: startIso, end: endIso };
+}
 
 export type CellBooking = {
   work: string;
@@ -547,18 +752,132 @@ export function scheduleViewFilterPeriod(
   };
 }
 
-export function sendPeriodLabel(period: ScheduleSendPeriod): string {
-  if (period === "complete") return "Complete schedule";
-  return rangeLabel(period);
+function addDaysLocal(date: Date, days: number): Date {
+  const next = new Date(date);
+  next.setHours(0, 0, 0, 0);
+  next.setDate(next.getDate() + days);
+  return next;
 }
 
-/** Date window for Send Schedule, or undefined for the full ongoing schedule. */
+/** Continuous inclusive ISO range for a Send Schedule period mode. */
+export function scheduleSendPeriodRange(
+  mode: ScheduleSendPeriod,
+  anchorDate = new Date()
+): { start: string; end: string } {
+  const today = new Date(parseToDate(anchorDate));
+  today.setHours(0, 0, 0, 0);
+
+  if (mode === "1_week") {
+    return {
+      start: toLocalIsoDate(today),
+      end: toLocalIsoDate(addDaysLocal(today, 6)),
+    };
+  }
+  if (mode === "3_weeks") {
+    return {
+      start: toLocalIsoDate(today),
+      end: toLocalIsoDate(addDaysLocal(today, 20)),
+    };
+  }
+  if (mode === "month") {
+    const start = new Date(today.getFullYear(), today.getMonth(), 1);
+    const end = new Date(today.getFullYear(), today.getMonth() + 1, 0);
+    return { start: toLocalIsoDate(start), end: toLocalIsoDate(end) };
+  }
+  if (mode === "3_months") {
+    const start = new Date(today.getFullYear(), today.getMonth(), 1);
+    const end = new Date(today.getFullYear(), today.getMonth() + 3, 0);
+    return { start: toLocalIsoDate(start), end: toLocalIsoDate(end) };
+  }
+  const start = new Date(today.getFullYear(), today.getMonth(), 1);
+  const end = new Date(today.getFullYear(), today.getMonth() + 6, 0);
+  return { start: toLocalIsoDate(start), end: toLocalIsoDate(end) };
+}
+
+export function sendPeriodModeLabel(mode: ScheduleSendPeriod): string {
+  return (
+    SCHEDULE_SEND_PERIOD_OPTIONS.find((opt) => opt.value === mode)?.label ??
+    mode
+  );
+}
+
+export function sendPeriodLabel(
+  period: ScheduleSendPeriod | ScheduleSendPeriodSelection
+): string {
+  if (typeof period === "string") {
+    const range = scheduleSendPeriodRange(period);
+    return `${sendPeriodModeLabel(period)} (${range.start} to ${range.end})`;
+  }
+  return `${sendPeriodModeLabel(period.mode)} (${period.range.start} to ${period.range.end})`;
+}
+
+/** Date window for Send Schedule (always a continuous range). */
 export function scheduleSendFilterPeriod(
-  period: ScheduleSendPeriod,
+  period:
+    | ScheduleSendPeriod
+    | ScheduleSendPeriodSelection
+    | { start: string; end: string }
+    | null
+    | undefined,
   anchorDate = new Date()
 ): { start: string; end: string } | undefined {
-  if (period === "complete") return undefined;
-  return scheduleViewFilterPeriod(period, anchorDate);
+  if (!period) return undefined;
+  if (typeof period === "string") {
+    return scheduleSendPeriodRange(period, anchorDate);
+  }
+  if ("range" in period) return period.range;
+  if ("start" in period && "end" in period) return period;
+  return undefined;
+}
+
+export function buildScheduleSendPeriodSelection(
+  mode: ScheduleSendPeriod,
+  anchorDate = new Date()
+): ScheduleSendPeriodSelection {
+  return { mode, range: scheduleSendPeriodRange(mode, anchorDate) };
+}
+
+/** Continuous calendar-month block whose last month is the month of `endIso`. */
+export function scheduleSendPeriodRangeEndingOn(
+  mode: ScheduleSendPeriod,
+  endIso: string
+): { start: string; end: string } {
+  const months = scheduleSendPeriodMonthCount(mode);
+  if (months == null) {
+    return scheduleSendPeriodRange(mode);
+  }
+  const [y, m, d] = endIso.slice(0, 10).split("-").map(Number);
+  const endMonth = new Date(y, m - 1, d || 1);
+  endMonth.setHours(0, 0, 0, 0);
+  const startMonthIndex = endMonth.getMonth() - (months - 1);
+  return buildScheduleSendMonthBlockRange(
+    endMonth.getFullYear(),
+    startMonthIndex,
+    months
+  );
+}
+
+export function isScheduleSendRangeValid(
+  mode: ScheduleSendPeriod,
+  range: { start: string; end: string }
+): boolean {
+  const start = range.start?.slice(0, 10) || "";
+  const end = range.end?.slice(0, 10) || "";
+  if (!start || !end || start > end) return false;
+  const span = scheduleSendPeriodMaxSpanDays(mode);
+  if (span != null) {
+    const [y, m, d] = start.split("-").map(Number);
+    const maxEnd = addDaysLocal(new Date(y, m - 1, d), span);
+    return end <= toLocalIsoDate(maxEnd);
+  }
+  const months = scheduleSendPeriodMonthCount(mode);
+  if (months == null) return false;
+  const y = Number(start.slice(0, 4));
+  const m = Number(start.slice(5, 7)) - 1;
+  const d = Number(start.slice(8, 10));
+  if (!Number.isFinite(y) || !Number.isFinite(m) || d !== 1) return false;
+  const expected = buildScheduleSendMonthBlockRange(y, m, months);
+  return start === expected.start && end === expected.end;
 }
 
 export type TeamScheduleRow = {
