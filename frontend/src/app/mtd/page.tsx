@@ -2180,7 +2180,7 @@ function MTDPageContent() {
                 rowKey={(rec) => rec.id}
                 emptyMessage={emptyMessage}
                 loading
-                pageSize={15}
+                pageSize={10}
                 embedded
                 showScrollIndicator={false}
               />
@@ -2192,7 +2192,7 @@ function MTDPageContent() {
                 data={[]}
                 rowKey={(rec) => rec.id}
                 emptyMessage={emptyMessage}
-                pageSize={15}
+                pageSize={10}
                 embedded
                 showScrollIndicator={false}
               />
@@ -2224,7 +2224,7 @@ function MTDPageContent() {
                       data={group.rows}
                       rowKey={(rec) => rec.id}
                       emptyMessage={emptyMessage}
-                      pageSize={15}
+                      pageSize={10}
                       resetKey={`mtd-${group.key}-${tableResetKey}`}
                       embedded
                       showScrollIndicator={false}

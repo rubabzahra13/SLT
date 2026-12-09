@@ -3345,7 +3345,7 @@ function OrdersPageContent() {
               ((boardLoading && boardOrders.length === 0) ||
                 (boardRefreshing && (boardTotalCount ?? 1) > 0))
             }
-            pageSize={15}
+            pageSize={10}
             totalCount={boardTotalCount}
             hasMore={Boolean(boardNextPageToken)}
             onLoadMore={loadMoreBoard}

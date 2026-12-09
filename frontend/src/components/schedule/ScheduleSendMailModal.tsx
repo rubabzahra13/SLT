@@ -1,11 +1,19 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
   AlertCircle,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Download,
   FileSpreadsheet,
   Loader2,
@@ -24,6 +32,88 @@ import {
   generateScheduleExcelAttachment,
   type ScheduleMailDraft,
 } from "@/lib/producer-schedule-mail";
+
+const MAIL_TABLE_PAGE_SIZE = 10;
+
+function usePagedRows<T>(rows: T[], resetKey: string) {
+  const [page, setPage] = useState(0);
+  const totalPages = Math.max(1, Math.ceil(rows.length / MAIL_TABLE_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages - 1);
+
+  useEffect(() => {
+    setPage(0);
+  }, [resetKey, rows.length]);
+
+  const pageRows = useMemo(() => {
+    const start = safePage * MAIL_TABLE_PAGE_SIZE;
+    return rows.slice(start, start + MAIL_TABLE_PAGE_SIZE);
+  }, [rows, safePage]);
+
+  const rangeStart =
+    rows.length === 0 ? 0 : safePage * MAIL_TABLE_PAGE_SIZE + 1;
+  const rangeEnd = Math.min(
+    rows.length,
+    (safePage + 1) * MAIL_TABLE_PAGE_SIZE
+  );
+  const showPager = rows.length > MAIL_TABLE_PAGE_SIZE;
+
+  return {
+    pageRows,
+    safePage,
+    totalPages,
+    rangeStart,
+    rangeEnd,
+    showPager,
+    setPage,
+  };
+}
+
+function TablePager({
+  rangeStart,
+  rangeEnd,
+  total,
+  safePage,
+  totalPages,
+  setPage,
+}: {
+  rangeStart: number;
+  rangeEnd: number;
+  total: number;
+  safePage: number;
+  totalPages: number;
+  setPage: Dispatch<SetStateAction<number>>;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3 border-t border-brand-line/60 px-3 py-2.5">
+      <p className="text-[11px] font-medium text-brand-ink-tertiary">
+        {rangeStart}-{rangeEnd} of {total}
+      </p>
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          disabled={safePage === 0}
+          onClick={() => setPage((p) => Math.max(0, p - 1))}
+          className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+          aria-label="Previous page"
+        >
+          <ChevronLeft className="h-4 w-4" strokeWidth={2} />
+        </button>
+        <span className="min-w-[4rem] text-center text-[11px] font-semibold tabular-nums text-brand-ink-secondary">
+          {safePage + 1} / {totalPages}
+        </span>
+        <button
+          type="button"
+          disabled={safePage >= totalPages - 1}
+          onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+          className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+          aria-label="Next page"
+        >
+          <ChevronRight className="h-4 w-4" strokeWidth={2} />
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export type ScheduleSendPreviewItem = {
   producerName: string;
@@ -75,6 +165,10 @@ function ScheduleAttachmentViewer({
   const presentation = buildScheduleAttachmentPresentation(rows, {
     producerName,
   });
+  const pager = usePagedRows(
+    presentation.rows,
+    `${producerName}:${presentation.rows.length}`
+  );
 
   const handleDownload = () => {
     triggerExcelDownload(
@@ -156,40 +250,59 @@ function ScheduleAttachmentViewer({
                     </td>
                   </tr>
                 ) : (
-                  presentation.rows.map((row, index) => (
-                    <tr
-                      key={presentation.sourceRows[index]?.recId || index}
-                      className={clsx(
-                        "border-b border-brand-line/40",
-                        index % 2 === 1 ? "bg-brand-surface" : "bg-white"
-                      )}
-                    >
-                      {presentation.columns.map((column) => {
-                        const value = row[column.key] || "";
-                        const isProgram = column.key === "programName";
-                        const isStatus = column.key === "status";
-                        return (
-                          <td
-                            key={column.key}
-                            className={clsx(
-                              "whitespace-nowrap px-3 py-2 text-[12px]",
-                              isProgram && "font-semibold text-brand-ink",
-                              isStatus && "font-semibold text-brand-orange",
-                              !isProgram &&
-                                !isStatus &&
-                                "text-brand-ink-secondary"
-                            )}
-                          >
-                            {value || "-"}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))
+                  pager.pageRows.map((row, index) => {
+                    const absoluteIndex =
+                      pager.safePage * MAIL_TABLE_PAGE_SIZE + index;
+                    return (
+                      <tr
+                        key={
+                          presentation.sourceRows[absoluteIndex]?.recId ||
+                          absoluteIndex
+                        }
+                        className={clsx(
+                          "border-b border-brand-line/40",
+                          absoluteIndex % 2 === 1
+                            ? "bg-brand-surface"
+                            : "bg-white"
+                        )}
+                      >
+                        {presentation.columns.map((column) => {
+                          const value = row[column.key] || "";
+                          const isProgram = column.key === "programName";
+                          const isStatus = column.key === "status";
+                          return (
+                            <td
+                              key={column.key}
+                              className={clsx(
+                                "whitespace-nowrap px-3 py-2 text-[12px]",
+                                isProgram && "font-semibold text-brand-ink",
+                                isStatus && "font-semibold text-brand-orange",
+                                !isProgram &&
+                                  !isStatus &&
+                                  "text-brand-ink-secondary"
+                              )}
+                            >
+                              {value || "-"}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
           </div>
+          {pager.showPager ? (
+            <TablePager
+              rangeStart={pager.rangeStart}
+              rangeEnd={pager.rangeEnd}
+              total={presentation.rows.length}
+              safePage={pager.safePage}
+              totalPages={pager.totalPages}
+              setPage={pager.setPage}
+            />
+          ) : null}
         </div>
       </div>
     </div>
@@ -201,57 +314,74 @@ function ScheduleMailTablePreview({
 }: {
   rows: ProducerFacingScheduleRow[];
 }) {
+  const pager = usePagedRows(rows, `${rows.length}`);
+
   return (
-    <div className="overflow-x-auto rounded-xl border border-brand-line/60 bg-white">
-      <table className="w-full min-w-[720px] border-collapse text-left">
-        <thead>
-          <tr className="border-b border-brand-line/60 bg-brand-signature/8">
-            {PRODUCER_SCHEDULE_COLUMNS.map((column) => (
-              <th
-                key={column.key}
-                className="whitespace-nowrap px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-brand-ink-secondary"
-              >
-                {column.label}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-brand-line/40">
-          {rows.length === 0 ? (
-            <tr>
-              <td
-                colSpan={PRODUCER_SCHEDULE_COLUMNS.length}
-                className="px-3 py-6 text-center text-[12px] text-brand-ink-tertiary"
-              >
-                No ongoing scheduled mixes.
-              </td>
+    <div className="overflow-hidden rounded-xl border border-brand-line/60 bg-white">
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[720px] border-collapse text-left">
+          <thead>
+            <tr className="border-b border-brand-line/60 bg-brand-signature/8">
+              {PRODUCER_SCHEDULE_COLUMNS.map((column) => (
+                <th
+                  key={column.key}
+                  className="whitespace-nowrap px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-brand-ink-secondary"
+                >
+                  {column.label}
+                </th>
+              ))}
             </tr>
-          ) : (
-            rows.map((row, index) => (
-              <tr key={row.recId || index} className="bg-white even:bg-brand-bg/30">
-                {PRODUCER_SCHEDULE_COLUMNS.map((column) => {
-                  const value = String(row[column.key] ?? "-");
-                  const isProgram = column.key === "programName";
-                  const isStatus = column.key === "status";
-                  return (
-                    <td
-                      key={column.key}
-                      className={clsx(
-                        "whitespace-nowrap px-3 py-2 text-[11px]",
-                        isProgram && "font-semibold text-brand-ink",
-                        isStatus && "font-semibold text-brand-orange",
-                        !isProgram && !isStatus && "text-brand-ink-secondary"
-                      )}
-                    >
-                      {value}
-                    </td>
-                  );
-                })}
+          </thead>
+          <tbody className="divide-y divide-brand-line/40">
+            {rows.length === 0 ? (
+              <tr>
+                <td
+                  colSpan={PRODUCER_SCHEDULE_COLUMNS.length}
+                  className="px-3 py-6 text-center text-[12px] text-brand-ink-tertiary"
+                >
+                  No ongoing scheduled mixes.
+                </td>
               </tr>
-            ))
-          )}
-        </tbody>
-      </table>
+            ) : (
+              pager.pageRows.map((row, index) => (
+                <tr
+                  key={row.recId || index}
+                  className="bg-white even:bg-brand-bg/30"
+                >
+                  {PRODUCER_SCHEDULE_COLUMNS.map((column) => {
+                    const value = String(row[column.key] ?? "-");
+                    const isProgram = column.key === "programName";
+                    const isStatus = column.key === "status";
+                    return (
+                      <td
+                        key={column.key}
+                        className={clsx(
+                          "whitespace-nowrap px-3 py-2 text-[11px]",
+                          isProgram && "font-semibold text-brand-ink",
+                          isStatus && "font-semibold text-brand-orange",
+                          !isProgram && !isStatus && "text-brand-ink-secondary"
+                        )}
+                      >
+                        {value}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+      {pager.showPager ? (
+        <TablePager
+          rangeStart={pager.rangeStart}
+          rangeEnd={pager.rangeEnd}
+          total={rows.length}
+          safePage={pager.safePage}
+          totalPages={pager.totalPages}
+          setPage={pager.setPage}
+        />
+      ) : null}
     </div>
   );
 }

@@ -2578,7 +2578,7 @@ export default function PayrollPage() {
                 rowKey={(rec) => rec.id}
                 emptyMessage={emptyMessage}
                 loading={payrollBoardLoading && filtered.length === 0}
-                pageSize={15}
+                pageSize={10}
                 resetKey={`archive-${searchQuery}-${boardProducerFilter}`}
                 embedded
                 showScrollIndicator={false}
@@ -2618,7 +2618,7 @@ export default function PayrollPage() {
                   rowKey={(rec) => rec.id}
                   emptyMessage={emptyMessage}
                   loading
-                  pageSize={15}
+                  pageSize={10}
                   embedded
                   showScrollIndicator={false}
                 />
@@ -2630,7 +2630,7 @@ export default function PayrollPage() {
                   data={[]}
                   rowKey={(rec) => rec.id}
                   emptyMessage={emptyMessage}
-                  pageSize={15}
+                  pageSize={10}
                   embedded
                   showScrollIndicator={false}
                 />

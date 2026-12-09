@@ -56,7 +56,7 @@ const DANCE_RATES = [
 ];
 
 /** Same page size as Payroll board DataTable. */
-const VOICEOVER_PAGE_SIZE = 15;
+const VOICEOVER_PAGE_SIZE = 10;
 
 function categoryFromForm(form: OrderFormType): "Cheer" | "Dance" {
   return voiceoverCategoryBucketForForm(form) ?? "Cheer";

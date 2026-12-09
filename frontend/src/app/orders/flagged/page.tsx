@@ -758,7 +758,7 @@ export default function FlaggedOrdersPage() {
             }}
             emptyMessage="Nothing to resolve."
             loading={boardLoading && filtered.length === 0}
-            pageSize={15}
+            pageSize={10}
             totalCount={boardCounts.flagged}
             hasMore={Boolean(nextPageToken)}
             onLoadMore={loadMore}
