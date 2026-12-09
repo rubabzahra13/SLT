@@ -294,8 +294,10 @@ export function PayrollSendPanel({
     : targetProducerNames[0] ?? "";
 
   const previewItems = useMemo<PayrollSendPreviewItem[]>(() => {
-    // Bulk / deferred: draft-only preview — don’t materialize every statement.
-    const leanPreview = !buildEagerly || activeSendTargets.length > 3;
+    // Keep the board light with stubs; once the mail modal opens, build real
+    // rows + mix counts so tabs never show zeros.
+    const leanPreview =
+      !mailModalOpen && !buildEagerly && activeSendTargets.length > 3;
     return activeSendTargets.flatMap((producerName) => {
       const producer = resolveSendProducer(producerName, producers);
       if (!producer) return [];
@@ -325,6 +327,7 @@ export function PayrollSendPanel({
     producers,
     getRowsForProducer,
     buildEagerly,
+    mailModalOpen,
     periodLabel,
     categoryLabel,
     emailTemplates.producer_payroll,
@@ -333,6 +336,34 @@ export function PayrollSendPanel({
   const resolveAttachmentRows = useCallback(
     (item: PayrollSendPreviewItem) => getRowsForProducer(item.producerName),
     [getRowsForProducer]
+  );
+
+  const hydratePreviewItem = useCallback(
+    (item: PayrollSendPreviewItem): PayrollSendPreviewItem => {
+      if (item.rows.length > 0) return item;
+      const producer = resolveSendProducer(item.producerName, producers);
+      if (!producer) return item;
+      const rows = getRowsForProducer(item.producerName);
+      return {
+        ...item,
+        rows,
+        mixCount: rows.length,
+        draft: buildPayrollMailDraft(
+          producer,
+          rows.length,
+          periodLabel,
+          categoryLabel,
+          emailTemplates.producer_payroll
+        ),
+      };
+    },
+    [
+      producers,
+      getRowsForProducer,
+      periodLabel,
+      categoryLabel,
+      emailTemplates.producer_payroll,
+    ]
   );
 
   const downloadTargets = useCallback(
@@ -831,6 +862,7 @@ export function PayrollSendPanel({
         isSending={isSending}
         onSend={handleConfirmSend}
         resolveAttachmentRows={resolveAttachmentRows}
+        hydratePreviewItem={hydratePreviewItem}
         sendError={sendError}
         sent={sent}
         sentSummary={sentSummary}

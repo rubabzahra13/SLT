@@ -263,9 +263,10 @@ export function ScheduleSendPanel({
   );
 
   const previewItems = useMemo<ScheduleSendPreviewItem[]>(() => {
-    // Bulk send: draft-only stubs so we don’t build every schedule up front.
-    // Small send (≤3) always materializes real rows + mix counts.
-    const leanPreview = !buildEagerly && activeSendTargets.length > 3;
+    // Keep the board light with stubs; once the mail modal opens, build real
+    // rows + mix counts so tabs never show zeros.
+    const leanPreview =
+      !mailModalOpen && !buildEagerly && activeSendTargets.length > 3;
     return activeSendTargets.flatMap((producerName) => {
       const producer = resolveSendProducer(producerName, producers);
       if (!producer) return [];
@@ -294,6 +295,7 @@ export function ScheduleSendPanel({
     producers,
     getRowsForProducer,
     buildEagerly,
+    mailModalOpen,
     categoryLabel,
     emailTemplates.producer_schedule,
   ]);

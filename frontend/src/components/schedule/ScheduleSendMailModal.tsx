@@ -1,19 +1,11 @@
 "use client";
 
-import {
-  useEffect,
-  useMemo,
-  useState,
-  type Dispatch,
-  type SetStateAction,
-} from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
   AlertCircle,
   Check,
-  ChevronLeft,
-  ChevronRight,
   Download,
   FileSpreadsheet,
   Loader2,
@@ -33,85 +25,25 @@ import {
   type ScheduleMailDraft,
 } from "@/lib/producer-schedule-mail";
 
-const MAIL_TABLE_PAGE_SIZE = 10;
+/** Preview teasers stay tiny; Download still builds the full workbook. */
+const MAIL_PREVIEW_TEASER_ROWS = 5;
 
-function usePagedRows<T>(rows: T[], resetKey: string) {
-  const [page, setPage] = useState(0);
-  const totalPages = Math.max(1, Math.ceil(rows.length / MAIL_TABLE_PAGE_SIZE));
-  const safePage = Math.min(page, totalPages - 1);
-
-  useEffect(() => {
-    setPage(0);
-  }, [resetKey, rows.length]);
-
-  const pageRows = useMemo(() => {
-    const start = safePage * MAIL_TABLE_PAGE_SIZE;
-    return rows.slice(start, start + MAIL_TABLE_PAGE_SIZE);
-  }, [rows, safePage]);
-
-  const rangeStart =
-    rows.length === 0 ? 0 : safePage * MAIL_TABLE_PAGE_SIZE + 1;
-  const rangeEnd = Math.min(
-    rows.length,
-    (safePage + 1) * MAIL_TABLE_PAGE_SIZE
-  );
-  const showPager = rows.length > MAIL_TABLE_PAGE_SIZE;
-
-  return {
-    pageRows,
-    safePage,
-    totalPages,
-    rangeStart,
-    rangeEnd,
-    showPager,
-    setPage,
-  };
-}
-
-function TablePager({
-  rangeStart,
-  rangeEnd,
+function IncompletePreviewNotice({
+  shown,
   total,
-  safePage,
-  totalPages,
-  setPage,
+  noun,
 }: {
-  rangeStart: number;
-  rangeEnd: number;
+  shown: number;
   total: number;
-  safePage: number;
-  totalPages: number;
-  setPage: Dispatch<SetStateAction<number>>;
+  noun: string;
 }) {
+  if (total <= shown) return null;
   return (
-    <div className="flex items-center justify-between gap-3 border-t border-brand-line/60 px-3 py-2.5">
-      <p className="text-[11px] font-medium text-brand-ink-tertiary">
-        {rangeStart}-{rangeEnd} of {total}
-      </p>
-      <div className="flex items-center gap-1.5">
-        <button
-          type="button"
-          disabled={safePage === 0}
-          onClick={() => setPage((p) => Math.max(0, p - 1))}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
-          aria-label="Previous page"
-        >
-          <ChevronLeft className="h-4 w-4" strokeWidth={2} />
-        </button>
-        <span className="min-w-[4rem] text-center text-[11px] font-semibold tabular-nums text-brand-ink-secondary">
-          {safePage + 1} / {totalPages}
-        </span>
-        <button
-          type="button"
-          disabled={safePage >= totalPages - 1}
-          onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
-          aria-label="Next page"
-        >
-          <ChevronRight className="h-4 w-4" strokeWidth={2} />
-        </button>
-      </div>
-    </div>
+    <p className="border-t border-brand-line/50 bg-brand-orange-soft/20 px-3 py-2.5 text-[12px] leading-relaxed text-brand-ink-secondary">
+      Showing {shown} of {total} {noun}. This preview is not complete. Use{" "}
+      <span className="font-semibold text-brand-ink">Download</span> for the
+      full file.
+    </p>
   );
 }
 
@@ -165,10 +97,7 @@ function ScheduleAttachmentViewer({
   const presentation = buildScheduleAttachmentPresentation(rows, {
     producerName,
   });
-  const pager = usePagedRows(
-    presentation.rows,
-    `${producerName}:${presentation.rows.length}`
-  );
+  const teaserRows = presentation.rows.slice(0, MAIL_PREVIEW_TEASER_ROWS);
 
   const handleDownload = () => {
     triggerExcelDownload(
@@ -188,7 +117,7 @@ function ScheduleAttachmentViewer({
             {filename}
           </p>
           <p className="mt-0.5 text-[11px] text-brand-ink-tertiary">
-            Exact file producers open from email
+            Preview only. Download for the full file producers get.
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -250,59 +179,45 @@ function ScheduleAttachmentViewer({
                     </td>
                   </tr>
                 ) : (
-                  pager.pageRows.map((row, index) => {
-                    const absoluteIndex =
-                      pager.safePage * MAIL_TABLE_PAGE_SIZE + index;
-                    return (
-                      <tr
-                        key={
-                          presentation.sourceRows[absoluteIndex]?.recId ||
-                          absoluteIndex
-                        }
-                        className={clsx(
-                          "border-b border-brand-line/40",
-                          absoluteIndex % 2 === 1
-                            ? "bg-brand-surface"
-                            : "bg-white"
-                        )}
-                      >
-                        {presentation.columns.map((column) => {
-                          const value = row[column.key] || "";
-                          const isProgram = column.key === "programName";
-                          const isStatus = column.key === "status";
-                          return (
-                            <td
-                              key={column.key}
-                              className={clsx(
-                                "whitespace-nowrap px-3 py-2 text-[12px]",
-                                isProgram && "font-semibold text-brand-ink",
-                                isStatus && "font-semibold text-brand-orange",
-                                !isProgram &&
-                                  !isStatus &&
-                                  "text-brand-ink-secondary"
-                              )}
-                            >
-                              {value || "-"}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    );
-                  })
+                  teaserRows.map((row, index) => (
+                    <tr
+                      key={presentation.sourceRows[index]?.recId || index}
+                      className={clsx(
+                        "border-b border-brand-line/40",
+                        index % 2 === 1 ? "bg-brand-surface" : "bg-white"
+                      )}
+                    >
+                      {presentation.columns.map((column) => {
+                        const value = row[column.key] || "";
+                        const isProgram = column.key === "programName";
+                        const isStatus = column.key === "status";
+                        return (
+                          <td
+                            key={column.key}
+                            className={clsx(
+                              "whitespace-nowrap px-3 py-2 text-[12px]",
+                              isProgram && "font-semibold text-brand-ink",
+                              isStatus && "font-semibold text-brand-orange",
+                              !isProgram &&
+                                !isStatus &&
+                                "text-brand-ink-secondary"
+                            )}
+                          >
+                            {value || "-"}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))
                 )}
               </tbody>
             </table>
           </div>
-          {pager.showPager ? (
-            <TablePager
-              rangeStart={pager.rangeStart}
-              rangeEnd={pager.rangeEnd}
-              total={presentation.rows.length}
-              safePage={pager.safePage}
-              totalPages={pager.totalPages}
-              setPage={pager.setPage}
-            />
-          ) : null}
+          <IncompletePreviewNotice
+            shown={teaserRows.length}
+            total={presentation.rows.length}
+            noun="scheduled mixes"
+          />
         </div>
       </div>
     </div>
@@ -314,7 +229,7 @@ function ScheduleMailTablePreview({
 }: {
   rows: ProducerFacingScheduleRow[];
 }) {
-  const pager = usePagedRows(rows, `${rows.length}`);
+  const teaserRows = rows.slice(0, MAIL_PREVIEW_TEASER_ROWS);
 
   return (
     <div className="overflow-hidden rounded-xl border border-brand-line/60 bg-white">
@@ -343,7 +258,7 @@ function ScheduleMailTablePreview({
                 </td>
               </tr>
             ) : (
-              pager.pageRows.map((row, index) => (
+              teaserRows.map((row, index) => (
                 <tr
                   key={row.recId || index}
                   className="bg-white even:bg-brand-bg/30"
@@ -372,16 +287,11 @@ function ScheduleMailTablePreview({
           </tbody>
         </table>
       </div>
-      {pager.showPager ? (
-        <TablePager
-          rangeStart={pager.rangeStart}
-          rangeEnd={pager.rangeEnd}
-          total={rows.length}
-          safePage={pager.safePage}
-          totalPages={pager.totalPages}
-          setPage={pager.setPage}
-        />
-      ) : null}
+      <IncompletePreviewNotice
+        shown={teaserRows.length}
+        total={rows.length}
+        noun="scheduled mixes"
+      />
     </div>
   );
 }
@@ -455,9 +365,7 @@ function ScheduleMailPreview({
         <p className="text-[13px] leading-relaxed text-brand-ink-secondary">{draft.intro}</p>
         {rows.length === 0 ? (
           <p className="rounded-xl border border-brand-line/50 bg-brand-bg/40 px-3 py-3 text-[12px] leading-relaxed text-brand-ink-secondary">
-            Full schedule table is built per producer when sending (keeps large
-            periods from freezing the browser). Attachment falls back to CSV or a
-            local download if Excel is too large for email.
+            No ongoing scheduled mixes for this producer in the selected period.
           </p>
         ) : (
           <ScheduleMailTablePreview rows={rows} />
@@ -642,9 +550,7 @@ export function ScheduleSendMailModal({
                         <FileSpreadsheet className="h-3 w-3" strokeWidth={2} />
                         {item.producerName}
                         <span className="rounded bg-brand-orange/10 px-1 py-0.5 text-[9px] font-bold tabular-nums text-brand-orange">
-                          {shown.rows.length > 0 || shown.mixCount > 0
-                            ? shown.mixCount
-                            : "–"}
+                          {shown.mixCount}
                         </span>
                       </button>
                     );

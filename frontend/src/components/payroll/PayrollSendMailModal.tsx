@@ -48,10 +48,35 @@ type PayrollSendMailModalProps = {
   resolveAttachmentRows?: (
     item: PayrollSendPreviewItem
   ) => ProducerFacingPayrollRow[];
+  hydratePreviewItem?: (
+    item: PayrollSendPreviewItem
+  ) => PayrollSendPreviewItem;
   sendError?: string | null;
   sent?: boolean;
   sentSummary?: string | null;
 };
+
+/** Preview teasers stay tiny; Download still builds the full workbook. */
+const MAIL_PREVIEW_TEASER_ROWS = 5;
+
+function IncompletePreviewNotice({
+  shown,
+  total,
+  noun,
+}: {
+  shown: number;
+  total: number;
+  noun: string;
+}) {
+  if (total <= shown) return null;
+  return (
+    <p className="border-t border-brand-line/50 bg-brand-orange-soft/20 px-3 py-2.5 text-[12px] leading-relaxed text-brand-ink-secondary">
+      Showing {shown} of {total} {noun}. This preview is not complete. Use{" "}
+      <span className="font-semibold text-brand-ink">Download</span> for the
+      full file.
+    </p>
+  );
+}
 
 /** In-app view of the Excel attachment — same presentation model as the .xlsx. */
 function PayrollAttachmentViewer({
@@ -71,6 +96,7 @@ function PayrollAttachmentViewer({
     producerName,
     periodLabel,
   });
+  const teaserRows = presentation.rows.slice(0, MAIL_PREVIEW_TEASER_ROWS);
 
   const handleDownload = () => {
     triggerExcelDownload(
@@ -93,7 +119,7 @@ function PayrollAttachmentViewer({
             {filename}
           </p>
           <p className="mt-0.5 text-[11px] text-brand-ink-tertiary">
-            Exact file producers open from email
+            Preview only. Download for the full file producers get.
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -158,7 +184,7 @@ function PayrollAttachmentViewer({
                     </td>
                   </tr>
                 ) : (
-                  presentation.rows.map((row, index) => (
+                  teaserRows.map((row, index) => (
                     <tr
                       key={presentation.sourceRows[index]?.recId || index}
                       className={clsx(
@@ -193,6 +219,11 @@ function PayrollAttachmentViewer({
               </tbody>
             </table>
           </div>
+          <IncompletePreviewNotice
+            shown={teaserRows.length}
+            total={presentation.rows.length}
+            noun="line items"
+          />
         </div>
       </div>
     </div>
@@ -201,57 +232,65 @@ function PayrollAttachmentViewer({
 
 function PayrollMailTablePreview({ rows }: { rows: ProducerFacingPayrollRow[] }) {
   const columns = producerStatementColumnsForRows(rows);
+  const teaserRows = rows.slice(0, MAIL_PREVIEW_TEASER_ROWS);
   return (
-    <div className="overflow-x-auto rounded-xl border border-brand-line/60 bg-white">
-      <table className="w-full min-w-[960px] border-collapse text-left">
-        <thead>
-          <tr className="border-b border-brand-line/60 bg-brand-signature/8">
-            {columns.map((column) => (
-              <th
-                key={column.key}
-                className="whitespace-nowrap px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-brand-ink-secondary"
-              >
-                {column.label}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-brand-line/40">
-          {rows.length === 0 ? (
-            <tr>
-              <td
-                colSpan={Math.max(columns.length, 1)}
-                className="px-3 py-6 text-center text-[12px] text-brand-ink-tertiary"
-              >
-                No completed mixes in this pay period.
-              </td>
+    <div className="overflow-hidden rounded-xl border border-brand-line/60 bg-white">
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[960px] border-collapse text-left">
+          <thead>
+            <tr className="border-b border-brand-line/60 bg-brand-signature/8">
+              {columns.map((column) => (
+                <th
+                  key={column.key}
+                  className="whitespace-nowrap px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-brand-ink-secondary"
+                >
+                  {column.label}
+                </th>
+              ))}
             </tr>
-          ) : (
-            rows.map((row, index) => (
-              <tr key={row.recId || index} className="bg-white even:bg-brand-bg/30">
-                {columns.map((column) => {
-                  const value = String(row[column.key] ?? "-");
-                  const isProgram = column.key === "programName";
-                  const isTotal = column.key === "totalPayout";
-                  return (
-                    <td
-                      key={column.key}
-                      className={clsx(
-                        "whitespace-nowrap px-3 py-2 text-[11px]",
-                        isProgram && "font-semibold text-brand-ink",
-                        isTotal && "font-semibold text-brand-success",
-                        !isProgram && !isTotal && "text-brand-ink-secondary"
-                      )}
-                    >
-                      {value}
-                    </td>
-                  );
-                })}
+          </thead>
+          <tbody className="divide-y divide-brand-line/40">
+            {rows.length === 0 ? (
+              <tr>
+                <td
+                  colSpan={Math.max(columns.length, 1)}
+                  className="px-3 py-6 text-center text-[12px] text-brand-ink-tertiary"
+                >
+                  No completed mixes in this pay period.
+                </td>
               </tr>
-            ))
-          )}
-        </tbody>
-      </table>
+            ) : (
+              teaserRows.map((row, index) => (
+                <tr key={row.recId || index} className="bg-white even:bg-brand-bg/30">
+                  {columns.map((column) => {
+                    const value = String(row[column.key] ?? "-");
+                    const isProgram = column.key === "programName";
+                    const isTotal = column.key === "totalPayout";
+                    return (
+                      <td
+                        key={column.key}
+                        className={clsx(
+                          "whitespace-nowrap px-3 py-2 text-[11px]",
+                          isProgram && "font-semibold text-brand-ink",
+                          isTotal && "font-semibold text-brand-success",
+                          !isProgram && !isTotal && "text-brand-ink-secondary"
+                        )}
+                      >
+                        {value}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+      <IncompletePreviewNotice
+        shown={teaserRows.length}
+        total={rows.length}
+        noun="line items"
+      />
     </div>
   );
 }
@@ -327,9 +366,7 @@ function PayrollMailPreview({
         <p className="text-[13px] leading-relaxed text-brand-ink-secondary">{draft.intro}</p>
         {rows.length === 0 ? (
           <p className="rounded-xl border border-brand-line/50 bg-brand-bg/40 px-3 py-3 text-[12px] leading-relaxed text-brand-ink-secondary">
-            Full statement table is built per producer when sending (keeps large
-            periods from freezing the browser). Attachment falls back to CSV or a
-            local download if Excel is too large for email.
+            No completed mixes in this pay period for this producer.
           </p>
         ) : (
           <PayrollMailTablePreview rows={rows} />
@@ -352,12 +389,16 @@ export function PayrollSendMailModal({
   isSending,
   onSend,
   resolveAttachmentRows,
+  hydratePreviewItem,
   sendError,
   sent = false,
   sentSummary,
 }: PayrollSendMailModalProps) {
   const [mounted, setMounted] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [hydratedByName, setHydratedByName] = useState(
+    () => new Map<string, PayrollSendPreviewItem>()
+  );
   const [attachmentView, setAttachmentView] = useState<{
     filename: string;
     producerName: string;
@@ -373,6 +414,7 @@ export function PayrollSendMailModal({
     if (open) {
       setActiveIndex(0);
       setAttachmentView(null);
+      setHydratedByName(new Map());
     }
   }, [open, items]);
 
@@ -385,8 +427,28 @@ export function PayrollSendMailModal({
     };
   }, [open]);
 
-  const activeItem = items[activeIndex] ?? items[0];
+  const stubActiveItem = items[activeIndex] ?? items[0];
+
+  useEffect(() => {
+    if (!open || !stubActiveItem || !hydratePreviewItem) return;
+    if (stubActiveItem.rows.length > 0) return;
+    const name = stubActiveItem.producerName;
+    setHydratedByName((prev) => {
+      if (prev.has(name)) return prev;
+      const next = hydratePreviewItem(stubActiveItem);
+      const map = new Map(prev);
+      map.set(name, next);
+      return map;
+    });
+  }, [open, stubActiveItem, hydratePreviewItem]);
+
+  const activeItem = stubActiveItem
+    ? hydratedByName.get(stubActiveItem.producerName) ?? stubActiveItem
+    : undefined;
   const multiple = items.length > 1;
+
+  const itemForTab = (item: PayrollSendPreviewItem) =>
+    hydratedByName.get(item.producerName) ?? item;
 
   const sendLabel = useMemo(() => {
     if (isSending) return "Sending…";
@@ -473,25 +535,28 @@ export function PayrollSendMailModal({
 
               {multiple ? (
                 <div className="mb-4 flex flex-wrap gap-1.5">
-                  {items.map((item, index) => (
-                    <button
-                      key={item.producerName}
-                      type="button"
-                      onClick={() => setActiveIndex(index)}
-                      className={clsx(
-                        "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition",
-                        index === activeIndex
-                          ? "bg-brand-signature/12 text-brand-signature ring-1 ring-inset ring-brand-signature/25"
-                          : "bg-brand-bg/80 text-brand-ink-secondary hover:bg-brand-bg"
-                      )}
-                    >
-                      <FileSpreadsheet className="h-3 w-3" strokeWidth={2} />
-                      {item.producerName}
-                      <span className="rounded bg-brand-orange/10 px-1 py-0.5 text-[9px] font-bold tabular-nums text-brand-orange">
-                        {item.mixCount}
-                      </span>
-                    </button>
-                  ))}
+                  {items.map((item, index) => {
+                    const shown = itemForTab(item);
+                    return (
+                      <button
+                        key={item.producerName}
+                        type="button"
+                        onClick={() => setActiveIndex(index)}
+                        className={clsx(
+                          "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition",
+                          index === activeIndex
+                            ? "bg-brand-signature/12 text-brand-signature ring-1 ring-inset ring-brand-signature/25"
+                            : "bg-brand-bg/80 text-brand-ink-secondary hover:bg-brand-bg"
+                        )}
+                      >
+                        <FileSpreadsheet className="h-3 w-3" strokeWidth={2} />
+                        {item.producerName}
+                        <span className="rounded bg-brand-orange/10 px-1 py-0.5 text-[9px] font-bold tabular-nums text-brand-orange">
+                          {shown.mixCount}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               ) : null}
 
