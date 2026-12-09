@@ -1,4 +1,7 @@
-import { doDateRangesOverlap } from "@/lib/dates";
+import {
+  overlapsAnyStatementPeriod,
+  type StatementDateRange,
+} from "@/lib/date-filters";
 import { findProducerByAssignmentKey } from "@/lib/editor-assignment";
 import { matchesFormFilter } from "@/lib/mtd-filters";
 import type {
@@ -22,7 +25,9 @@ function resolveAddonProducerName(
   if (addon.producerInitials) {
     const byKey = findProducerByAssignmentKey(addon.producerInitials, producers);
     if (byKey?.name) return byKey.name;
-    return addon.producerInitials.trim() || null;
+    // Do not fall back to raw initials (e.g. "CH" / "DP") — that creates empty
+    // Send Statements cards with no roster match and no email recipient.
+    return null;
   }
   return null;
 }
@@ -145,7 +150,7 @@ export function getPayrollSendProducerNames(
   form: OrderFormType | null | undefined,
   cheerSubtype: CheerFormSubtypeFilter,
   danceSubtype: DanceFormSubtypeFilter,
-  filterPeriod: { start: string; end: string },
+  filterPeriod: StatementDateRange | StatementDateRange[],
   payrollAddons: PayrollAddon[] = [],
   /** Full payroll board — used to resolve VO links outside the form-filtered set. */
   allPayrollRecords: MTDRecord[] = payrollRecords
@@ -163,7 +168,7 @@ export function getPayrollSendProducerNames(
     }
     const recStart = rec.completedAt || rec.mixStartDate || "";
     const recEnd = rec.completedAt || rec.mixEndDate || rec.mixStartDate || "";
-    if (!doDateRangesOverlap({ start: recStart, end: recEnd }, filterPeriod)) {
+    if (!overlapsAnyStatementPeriod(recStart, recEnd, filterPeriod)) {
       continue;
     }
     if (!rec.assignedProducer) continue;
@@ -191,7 +196,7 @@ export function getPayrollSendProducerNames(
     ) {
       continue;
     }
-    if (filterPeriod.start || filterPeriod.end) {
+    {
       const linked =
         findLinkedMixById(addon, allPayrollRecords) ||
         findLinkedMixById(addon, payrollRecords);
@@ -203,12 +208,7 @@ export function getPayrollSendProducerNames(
         linked?.mixStartDate ||
         addon.createdAt ||
         "";
-      if (
-        !doDateRangesOverlap(
-          { start: rangeStart, end: rangeEnd },
-          filterPeriod
-        )
-      ) {
+      if (!overlapsAnyStatementPeriod(rangeStart, rangeEnd, filterPeriod)) {
         continue;
       }
     }

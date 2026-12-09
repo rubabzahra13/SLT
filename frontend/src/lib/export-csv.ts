@@ -9,6 +9,10 @@ import type {
 } from "@/types";
 import { formatPrice } from "./data";
 import {
+  overlapsAnyStatementPeriod,
+  type StatementDateRange,
+} from "./date-filters";
+import {
   doDateRangesOverlap,
   formatDisplayDateTime,
   toIsoDateString,
@@ -36,6 +40,7 @@ import {
   getOrderRequirements,
   mergeOrderFormFieldsForRequirements,
 } from "./order-requirements";
+import { triggerBlobDownload, withCsvBom } from "./csv-download";
 import {
   computeClientPayroll,
   finalizedPayrollRate,
@@ -167,6 +172,12 @@ export function escapeCsvCell(value: unknown): string {
   return str;
 }
 
+/** Display datetime for CSV — blank when missing (no "-" placeholders). */
+function csvDisplayDateTime(value?: string | null): string {
+  const formatted = formatDisplayDateTime(value);
+  return !formatted || formatted === "-" ? "" : formatted;
+}
+
 export function buildCsvString(
   headers: { key: string; label: string }[],
   rows: Record<string, unknown>[]
@@ -180,15 +191,11 @@ export function buildCsvString(
 
 export function triggerCsvDownload(filename: string, csvText: string): void {
   if (typeof window === "undefined") return;
-  const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.setAttribute("download", filename);
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  // BOM once — Excel-friendly UTF-8 without rewriting row data.
+  const blob = new Blob([withCsvBom(csvText)], {
+    type: "text/csv;charset=utf-8;",
+  });
+  triggerBlobDownload(blob, filename);
 }
 
 function extractDetailFieldsMap(order: Order): Map<string, { label: string; value: string }> {
@@ -239,25 +246,19 @@ export function generateOrdersCsv(records: MTDRecord[], allOrders: Order[]): str
 
     const row: Record<string, unknown> = {
       id: rec.orderId || rec.id,
-      createdAt: formatDisplayDateTime(
+      createdAt: csvDisplayDateTime(
         resolveMtdTimestamp(rec, allOrders) ||
           linked?.createdAt ||
           order.createdAt ||
           ""
       ),
       formType: getFormTypeLabel(meta.formType),
-      subtype: getSubtypeLabel(meta.canonicalSubtypeId) || "-",
+      subtype: getSubtypeLabel(meta.canonicalSubtypeId) || "",
       contactName: rec.contactName || order.contactName || "",
       programName: rec.programName || order.programName || "",
-      assignedProducer: rec.assignedProducer?.trim()
-        ? rec.assignedProducer
-        : "No assigned producer yet",
-      mixStartDate: toIsoDateString(rec.mixStartDate)
-        ? toIsoDateString(rec.mixStartDate)
-        : "No scheduled start",
-      mixEndDate: toIsoDateString(rec.mixEndDate)
-        ? toIsoDateString(rec.mixEndDate)
-        : "No scheduled end",
+      assignedProducer: rec.assignedProducer?.trim() || "",
+      mixStartDate: toIsoDateString(rec.mixStartDate) || "",
+      mixEndDate: toIsoDateString(rec.mixEndDate) || "",
       status: isPreMTDOrderRecord(rec) ? "Pre-MTD Orders" : rec.status,
     };
 
@@ -339,14 +340,14 @@ export function generateMTDCsv(
 
     const row: Record<string, unknown> = {
       id: rec.id,
-      createdAt: formatDisplayDateTime(
+      createdAt: csvDisplayDateTime(
         resolveMtdTimestamp(rec, allOrders) ||
           linked?.createdAt ||
           order.createdAt ||
           ""
       ),
       formType: getFormTypeLabel(meta.formType),
-      subtype: getSubtypeLabel(meta.canonicalSubtypeId) || "-",
+      subtype: getSubtypeLabel(meta.canonicalSubtypeId) || "",
       contactName: rec.contactName,
       programName: rec.programName,
       invoice: rec.invoice || "",
@@ -356,7 +357,7 @@ export function generateMTDCsv(
       split: parsedPkg.split,
       price: formatPrice(rec.finalCustomerPrice ?? rec.price),
       priceCompliance: rec.priceCompliance || "Compliant",
-      assignedProducer: rec.assignedProducer || "Unassigned",
+      assignedProducer: rec.assignedProducer || "",
       requestedProducer: formatRequestedEditorLabel(rec, producers, linked),
       mixStartDate: toIsoDateString(rec.mixStartDate) || "",
       mixEndDate: toIsoDateString(rec.mixEndDate) || "",
@@ -509,7 +510,7 @@ export function generatePayrollCsv(
 
     const row: Record<string, unknown> = {
       id: rec.id,
-      createdAt: formatDisplayDateTime(
+      createdAt: csvDisplayDateTime(
         resolveMtdTimestamp(rec, allOrders) ||
           linked?.createdAt ||
           order.createdAt ||
@@ -518,7 +519,7 @@ export function generatePayrollCsv(
       completedDate:
         toIsoDateString(rec.completedAt) || toIsoDateString(rec.mixEndDate) || "",
       formType: getFormTypeLabel(meta.formType),
-      subtype: getSubtypeLabel(meta.canonicalSubtypeId) || "-",
+      subtype: getSubtypeLabel(meta.canonicalSubtypeId) || "",
       contactName: rec.contactName,
       programName: rec.programName,
       assignedProducer: rec.assignedProducer || "",
@@ -529,7 +530,7 @@ export function generatePayrollCsv(
       producerRate:
         formatCompensationPercent(
           finalizedPayrollRate(order) ?? order?.rateUsed ?? calc.rateUsed
-        ) ?? "Default",
+        ) || "",
       voiceoverPayout: formatPrice(0),
       rushPayout: formatPrice(rushPayout),
       miscellaneousAdjustment:
@@ -581,7 +582,7 @@ export function generatePayrollCsv(
       ),
       customerPrice: "",
       payrollBasePrice: "",
-      producerRate: "-",
+      producerRate: "",
       voiceoverPayout: formatPrice(addon.amount),
       rushPayout: formatPrice(0),
       miscellaneousAdjustment: "",
@@ -648,7 +649,7 @@ export const PRODUCER_STATEMENT_COLUMNS: { key: keyof ProducerFacingPayrollRow; 
   { key: "totalPayout", label: "My Total Payout" },
 ];
 
-/** Lean columns for VO-only statements (no mix-editor rush / dance extras). */
+/** Lean columns for VO-only statements (no mix package / length noise). */
 export const PRODUCER_VO_STATEMENT_COLUMNS: {
   key: keyof ProducerFacingPayrollRow;
   label: string;
@@ -658,8 +659,6 @@ export const PRODUCER_VO_STATEMENT_COLUMNS: {
   { key: "voProducer", label: "VO Producer" },
   { key: "originalProducer", label: "Original Producer" },
   { key: "category", label: "Category" },
-  { key: "package", label: "Package Type" },
-  { key: "timeLimit", label: "Mix Length" },
   { key: "voiceoverAddon", label: "Voiceover Add-on" },
   { key: "totalPayout", label: "My Total Payout" },
 ];
@@ -705,7 +704,7 @@ export function resolveProducerStatementMixLength(
   const mixApplicable = isAnthem
     ? false
     : isMixCategory || mixReq?.isApplicable === true;
-  if (!mixApplicable) return "-";
+  if (!mixApplicable) return "";
 
   // Canonical MTD length (field first, then legacy "GOLD 2:30" package).
   const fromMtd = recordMixLength(rec);
@@ -732,7 +731,7 @@ export function resolveProducerStatementMixLength(
   if (meta.cheerFormSubtype === "youth-rec-cheer" && limit === "2:15") {
     limit = "2:30";
   }
-  return limit || "-";
+  return limit || "";
 }
 
 /**
@@ -756,7 +755,7 @@ export function resolveProducerStatementPackageType(
     meta.danceFormSubtype,
     meta.cheerFormSubtype
   );
-  return label || String(raw).trim() || "-";
+  return label || String(raw).trim() || "";
 }
 
 export function isVoiceoverStatementRow(row: ProducerFacingPayrollRow): boolean {
@@ -954,7 +953,7 @@ export function getProducerFacingPayrollRows(
   allOrders: Order[],
   producers: Producer[],
   targetProducerName: string,
-  filterPeriod?: { start?: string; end?: string },
+  filterPeriod?: StatementDateRange | StatementDateRange[],
   payrollAddons?: PayrollAddon[],
   /** Reuse across producers on Send — avoids rebuilding Map per call. */
   orderById?: Map<string, Order>,
@@ -975,11 +974,11 @@ export function getProducerFacingPayrollRows(
     );
   });
 
-  if (filterPeriod && (filterPeriod.start || filterPeriod.end)) {
+  if (filterPeriod) {
     filtered = filtered.filter((rec) => {
       const recStart = rec.completedAt || rec.mixStartDate || "";
       const recEnd = rec.completedAt || rec.mixEndDate || rec.mixStartDate || "";
-      return doDateRangesOverlap({ start: recStart, end: recEnd }, filterPeriod);
+      return overlapsAnyStatementPeriod(recStart, recEnd, filterPeriod);
     });
   }
 
@@ -1141,19 +1140,26 @@ export function getProducerFacingPayrollRows(
     const addonRows = payrollAddons.filter((addon) => {
       if (usedAddonIds.has(addon.id)) return false;
       if (!addon.producerInitials && !addon.producerId) return false;
-      if (!producerObj) return false;
 
-      // Prefer producerId so mix-editor initials never steal a VO payout
-      const paysThisProducer = addon.producerId
-        ? addon.producerId === producerObj.id
-        : (() => {
-            const key = addon.producerInitials?.trim().toUpperCase() || "";
-            if (!key) return false;
-            return (
-              key === producerObj.initials.toUpperCase() ||
-              key === producerObj.name.toUpperCase()
-            );
-          })();
+      // Prefer producerId so mix-editor initials never steal a VO payout.
+      // When the target is unresolved initials, still match by initials/name
+      // so VO rows are not dropped (empty "CH"/"DP" statement cards).
+      const paysThisProducer = (() => {
+        if (addon.producerId) {
+          if (producerObj) return addon.producerId === producerObj.id;
+          return false;
+        }
+        const key = addon.producerInitials?.trim().toUpperCase() || "";
+        if (!key) return false;
+        if (producerObj) {
+          return (
+            key === producerObj.initials.toUpperCase() ||
+            key === producerObj.name.toUpperCase() ||
+            key === targetUpper
+          );
+        }
+        return key === targetUpper;
+      })();
       if (!paysThisProducer) return false;
 
       if (
@@ -1171,7 +1177,7 @@ export function getProducerFacingPayrollRows(
         return false;
       }
 
-      if (filterPeriod && (filterPeriod.start || filterPeriod.end)) {
+      if (filterPeriod) {
         const linked = findMixForPayrollAddon(addon, records);
         const rangeStart =
           linked?.completedAt ||
@@ -1184,12 +1190,7 @@ export function getProducerFacingPayrollRows(
           linked?.mixStartDate ||
           addon.createdAt ||
           "";
-        if (
-          !doDateRangesOverlap(
-            { start: rangeStart, end: rangeEnd },
-            filterPeriod
-          )
-        ) {
+        if (!overlapsAnyStatementPeriod(rangeStart, rangeEnd, filterPeriod)) {
           return false;
         }
       }
@@ -1248,7 +1249,7 @@ export function getProducerFacingPayrollRows(
               linkedMixOrder,
               orderMap
             )
-          : "-",
+          : "",
         timeLimit: linkedMix
           ? resolveProducerStatementMixLength(
               linkedMix,
@@ -1258,7 +1259,7 @@ export function getProducerFacingPayrollRows(
               linkedMixOrder,
               orderMap
             )
-          : "-",
+          : "",
         voiceoverAddon:
           addon.addonType === "voiceover" ? formatPrice(addon.amount) : "",
         // Rush is for mix editors only: leave blank on VO rows
@@ -1266,7 +1267,7 @@ export function getProducerFacingPayrollRows(
         // Mix-editor fields: not used on VO statement columns
         danceExtraSongs: "",
         danceExtraSongTime: "",
-        producerRate: addon.addonType === "voiceover" ? "VO" : "-",
+        producerRate: addon.addonType === "voiceover" ? "VO" : "",
         voiceoverPayout:
           addon.addonType === "voiceover"
             ? formatPrice(addon.amount)
@@ -1316,7 +1317,7 @@ export function generateProducerFacingPayrollCsv(
   allOrders: Order[],
   producers: Producer[],
   targetProducerName: string,
-  filterPeriod?: { start?: string; end?: string },
+  filterPeriod?: StatementDateRange | StatementDateRange[],
   payrollAddons?: PayrollAddon[],
   formScope?: ScheduleSendFormScope
 ): string {

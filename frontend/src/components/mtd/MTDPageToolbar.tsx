@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { OrderFormFilters } from "@/components/orders/OrderFormFilters";
 import { OrderRangeToggle } from "@/components/orders/OrderRangeToggle";
 import { OrderSourceFilter } from "@/components/orders/OrderSourceFilter";
@@ -24,11 +25,11 @@ import type {
 import type {
   CheerFormSubtypeFilter,
   DanceFormSubtypeFilter,
-  OrderFormType,
+  OrderFormTypeFilter,
 } from "@/types";
 
 type MTDPageToolbarProps = {
-  form?: OrderFormType;
+  form?: OrderFormTypeFilter;
   cheerSubtype?: CheerFormSubtypeFilter;
   danceSubtype?: DanceFormSubtypeFilter;
   /** Payroll board: hide Form/Cheer/Dance; show producer search instead. */
@@ -54,19 +55,21 @@ type MTDPageToolbarProps = {
   reassignRushOrdersCount?: number;
   reassignedOrdersCount?: number;
   waitingForDataCount?: number;
-  onFormChange?: (form: OrderFormType) => void;
+  onFormChange?: (form: OrderFormTypeFilter) => void;
   onCheerSubtypeChange?: (subtype: CheerFormSubtypeFilter) => void;
   onDanceSubtypeChange?: (subtype: DanceFormSubtypeFilter) => void;
   onFormMenuIntent?: () => void;
-  onFormOptionIntent?: (form: OrderFormType) => void;
+  onFormOptionIntent?: (form: OrderFormTypeFilter) => void;
   onCheerOptionIntent?: (subtype: CheerFormSubtypeFilter) => void;
   onDanceOptionIntent?: (subtype: DanceFormSubtypeFilter) => void;
   onRangeIntent?: (filter: OrderViewRangeFilter) => void;
-  formCounts?: Record<OrderFormType, number>;
+  formCounts?: Partial<Record<OrderFormTypeFilter, number>>;
   cheerCounts?: Record<CheerFormSubtypeFilter, number>;
   danceCounts?: Record<DanceFormSubtypeFilter, number>;
   /** Hide Form/Cheer/Dance option counts (Payroll). Default true. */
   showFormOptionCounts?: boolean;
+  /** Orders: include All forms in the Form menu. */
+  includeAllFormOption?: boolean;
   records: MTDRecord[];
   producers: Producer[];
   orderById: Map<string, Order>;
@@ -74,6 +77,10 @@ type MTDPageToolbarProps = {
   onFiltersChange: (patch: Partial<MTDTableFilterState>) => void;
   onFiltersReset: () => void;
   onPricingClick?: () => void;
+  /** Orders board: Columns picker after Sort. */
+  afterSort?: ReactNode;
+  /** Right-side toolbar actions (e.g. Collapse all producers). */
+  toolbarActions?: ReactNode;
 };
 
 export function MTDPageToolbar({
@@ -112,6 +119,7 @@ export function MTDPageToolbar({
   cheerCounts,
   danceCounts,
   showFormOptionCounts = true,
+  includeAllFormOption = false,
   records,
   producers,
   orderById,
@@ -119,6 +127,8 @@ export function MTDPageToolbar({
   onFiltersChange,
   onFiltersReset,
   onPricingClick,
+  afterSort,
+  toolbarActions,
 }: MTDPageToolbarProps) {
   const filterVariant = onRangeFilterChange ? "orders" : "mtd";
   const showFormFilters =
@@ -173,6 +183,7 @@ export function MTDPageToolbar({
                 cheerCounts={cheerCounts}
                 danceCounts={danceCounts}
                 showOptionCounts={showFormOptionCounts}
+                includeAllOption={includeAllFormOption}
               />
               <span
                 className="mx-0.5 hidden h-5 w-px shrink-0 bg-brand-line/45 sm:block"
@@ -210,7 +221,7 @@ export function MTDPageToolbar({
                 filters={filters}
                 onChange={onFiltersChange}
                 onReset={onFiltersReset}
-                form={form}
+                form={form === "all" ? undefined : form}
                 cheerSubtype={cheerSubtype}
                 danceSubtype={danceSubtype}
               />
@@ -225,9 +236,19 @@ export function MTDPageToolbar({
             value={filters.sortBy ?? "newest"}
             onChange={(sortBy) => onFiltersChange({ sortBy })}
           />
+          {afterSort ? (
+            <>
+              <span
+                className="mx-0.5 hidden h-5 w-px shrink-0 bg-brand-line/45 sm:block"
+                aria-hidden
+              />
+              {afterSort}
+            </>
+          ) : null}
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {toolbarActions}
           {onViewOrderChange && viewOrder ? (
             <MTDViewOrderToggle
               value={viewOrder}
@@ -260,7 +281,7 @@ export function MTDPageToolbar({
           records={records}
           producers={producers}
           orderById={orderById}
-          form={form}
+          form={form === "all" ? undefined : form}
           cheerSubtype={cheerSubtype}
           danceSubtype={danceSubtype}
           filters={filters}

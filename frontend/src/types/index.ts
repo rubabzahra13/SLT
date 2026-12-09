@@ -228,6 +228,9 @@ export type OrderFormType =
   | "sports-entertainment"
   | "school-anthem";
 
+/** Form menu selection: a concrete form, or all forms + subtypes. */
+export type OrderFormTypeFilter = "all" | OrderFormType;
+
 export const ORDER_FORM_TABS: { id: OrderFormType; label: string }[] = [
   { id: "school-all-star-cheer", label: "School/All Star Cheer" },
   { id: "school-all-star-dance", label: "School/All Star Dance" },
@@ -235,6 +238,12 @@ export const ORDER_FORM_TABS: { id: OrderFormType; label: string }[] = [
   { id: "sports-entertainment", label: "Sports Entertainment" },
   { id: "school-anthem", label: "School Anthem" },
 ];
+
+/** Orders Form menu: All forms first, then each concrete form. */
+export const ORDER_FORM_TABS_WITH_ALL: {
+  id: OrderFormTypeFilter;
+  label: string;
+}[] = [{ id: "all", label: "All forms" }, ...ORDER_FORM_TABS];
 
 /**
  * Flagged Orders only covers forms that have a Music Affiliate field.

@@ -5,29 +5,35 @@ import {
   CHEER_FORM_SUBTABS,
   DANCE_FORM_SUBTABS,
   ORDER_FORM_TABS,
+  ORDER_FORM_TABS_WITH_ALL,
   type CheerFormSubtypeFilter,
   type DanceFormSubtypeFilter,
-  type OrderFormType,
+  type OrderFormTypeFilter,
 } from "@/types";
 
 type OrderFormFiltersProps = {
-  form: OrderFormType;
+  form: OrderFormTypeFilter;
   cheerSubtype: CheerFormSubtypeFilter;
   danceSubtype: DanceFormSubtypeFilter;
-  onFormChange: (form: OrderFormType) => void;
+  onFormChange: (form: OrderFormTypeFilter) => void;
   onCheerSubtypeChange: (subtype: CheerFormSubtypeFilter) => void;
   onDanceSubtypeChange: (subtype: DanceFormSubtypeFilter) => void;
   /** Warm sibling form boards when the Form menu opens. */
   onFormMenuIntent?: () => void;
   /** Warm a specific form/subtype board before the selection commits. */
-  onFormOptionIntent?: (form: OrderFormType) => void;
+  onFormOptionIntent?: (form: OrderFormTypeFilter) => void;
   onCheerOptionIntent?: (subtype: CheerFormSubtypeFilter) => void;
   onDanceOptionIntent?: (subtype: DanceFormSubtypeFilter) => void;
-  formCounts: Record<OrderFormType, number>;
+  formCounts: Partial<Record<OrderFormTypeFilter, number>>;
   cheerCounts: Record<CheerFormSubtypeFilter, number>;
   danceCounts: Record<DanceFormSubtypeFilter, number>;
   /** When false, dropdown options are labels only (Payroll). Default true. */
   showOptionCounts?: boolean;
+  /**
+   * Include "All forms" (single server query, no form/subtype scope).
+   * Orders only — keeps MTD/Payroll on concrete forms by default.
+   */
+  includeAllOption?: boolean;
   grouped?: boolean;
   portalMenus?: boolean;
 };
@@ -47,9 +53,12 @@ export function OrderFormFilters({
   cheerCounts,
   danceCounts,
   showOptionCounts = true,
+  includeAllOption = false,
   grouped = false,
   portalMenus = false,
 }: OrderFormFiltersProps) {
+  const formTabs = includeAllOption ? ORDER_FORM_TABS_WITH_ALL : ORDER_FORM_TABS;
+
   return (
     <>
       <FilterMenu
@@ -58,11 +67,11 @@ export function OrderFormFilters({
         grouped={grouped}
         portal={portalMenus}
         value={form}
-        onChange={(v) => onFormChange(v as OrderFormType)}
+        onChange={(v) => onFormChange(v as OrderFormTypeFilter)}
         onOpenIntent={onFormMenuIntent}
-        onOptionIntent={(v) => onFormOptionIntent?.(v as OrderFormType)}
+        onOptionIntent={(v) => onFormOptionIntent?.(v as OrderFormTypeFilter)}
         accent="blue"
-        options={ORDER_FORM_TABS.map(({ id, label }) => ({
+        options={formTabs.map(({ id, label }) => ({
           value: id,
           label,
           ...(showOptionCounts ? { count: formCounts[id] ?? 0 } : {}),

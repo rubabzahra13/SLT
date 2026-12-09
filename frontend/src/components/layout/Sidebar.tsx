@@ -31,7 +31,10 @@ import {
 import {
   ORDERS_BOARD_PATCH_EVENT,
 } from "@/lib/orders-board-cache";
-import type { CheerFormSubtypeFilter, OrderFormType } from "@/types";
+import type {
+  CheerFormSubtypeFilter,
+  OrderFormType,
+} from "@/types";
 import type { LucideIcon } from "lucide-react";
 
 type NavItem = {
@@ -75,9 +78,12 @@ function pulseCountForNav(
 
 const boardPrefetchInflight = new Set<string>();
 
-function sessionForm(key: string, fallback: OrderFormType = "school-all-star-cheer") {
+function sessionForm(
+  key: string,
+  fallback: OrderFormType | "all" = "school-all-star-cheer"
+): OrderFormType | "all" {
   if (typeof window === "undefined") return fallback;
-  const raw = sessionStorage.getItem(key) as OrderFormType | null;
+  const raw = sessionStorage.getItem(key) as OrderFormType | "all" | null;
   return raw || fallback;
 }
 
@@ -114,7 +120,7 @@ function scheduleBoardPrefetch(href: string) {
         }
         const { prefetchMtdBoard } = await import("@/hooks/useMtdBoard");
         if (href === "/mtd") {
-          const form = sessionForm("slt_mtd_form");
+          const form = sessionForm("slt_mtd_form", "all");
           const cheer = sessionCheer("slt_mtd_cheer_subtype");
           // Key matches useMtdBoard on /mtd (cheer only; dance not in cache key).
           await prefetchMtdBoard({
@@ -150,8 +156,8 @@ const baseNavItems: NavItem[] = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/orders", label: "Orders", icon: ShoppingBag },
   { href: "/mtd", label: "MTD", icon: Music2 },
-  { href: "/payroll", label: "Payroll", icon: Wallet },
   { href: "/schedule", label: "Schedule", icon: Calendar },
+  { href: "/payroll", label: "Payroll", icon: Wallet },
   { href: "/producers", label: "Producers", icon: Users },
   { href: "/settings", label: "Settings", icon: Settings },
 ];

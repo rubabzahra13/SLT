@@ -155,6 +155,10 @@ export function mtdBoardCountsQueryKey(query: {
   return mtdBoardChipCountsQueryKey(query);
 }
 
+function isConcreteMtdFormScope(value?: string): boolean {
+  return Boolean(value && value !== "all" && value !== "All");
+}
+
 /** Active form/subtype total for pager badges (from sticky server chips). */
 export function mtdActiveChipTotal(
   counts: MtdBoardCounts,
@@ -164,7 +168,7 @@ export function mtdActiveChipTotal(
     danceFormSubtype?: string;
   }
 ): number {
-  const form = opts.formType;
+  const form = isConcreteMtdFormScope(opts.formType) ? opts.formType : undefined;
   const cheer = opts.cheerFormSubtype;
   const dance = opts.danceFormSubtype;
   if (
@@ -410,7 +414,13 @@ function mtdCacheKeyMatchesRow(
       cheerFormSubtype?: string;
       danceFormSubtype?: string;
     };
-    if (q.formType && row.formType && q.formType !== row.formType) {
+    if (
+      q.formType &&
+      q.formType !== "all" &&
+      q.formType !== "All" &&
+      row.formType &&
+      q.formType !== row.formType
+    ) {
       return false;
     }
     if (

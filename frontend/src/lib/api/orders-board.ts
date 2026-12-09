@@ -1,3 +1,7 @@
+import {
+  filenameFromContentDisposition,
+  triggerBlobDownload,
+} from "@/lib/csv-download";
 import { API_BASE_URL, apiClient } from "./client";
 import { transformOrder, type BackendOrder } from "./orders";
 import type { Order } from "@/types";
@@ -70,6 +74,8 @@ export type OrdersBoardQuery = {
   excludeFlagged?: boolean;
   /** Counts API: only open affiliate flags (Flagged Orders page). */
   flaggedOnly?: boolean;
+  /** Assigned producer name / initials — Filters → Assigned producer. */
+  assignedProducer?: string;
   /** Inclusive Timestamp window (ISO) — table Date filter. */
   createdAfter?: string;
   createdBefore?: string;
@@ -89,6 +95,13 @@ function boardQueryString(q: OrdersBoardQuery): string {
   if (q.sortBy) qs.set("sort_by", q.sortBy);
   if (q.excludeFlagged === false) qs.set("exclude_flagged", "false");
   if (q.flaggedOnly) qs.set("flagged_only", "true");
+  if (
+    q.assignedProducer &&
+    q.assignedProducer !== "all" &&
+    q.assignedProducer !== "All"
+  ) {
+    qs.set("assigned_producer", q.assignedProducer);
+  }
   if (q.createdAfter) qs.set("created_after", q.createdAfter);
   if (q.createdBefore) qs.set("created_before", q.createdBefore);
   qs.set("page_size", String(q.pageSize ?? 50));
@@ -218,12 +231,11 @@ export async function downloadOrdersBoardCsv(
     throw new Error(`Export failed: ${response.status}`);
   }
   const blob = await response.blob();
-  const href = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = href;
-  a.download = "orders_export.csv";
-  a.click();
-  URL.revokeObjectURL(href);
+  const filename = filenameFromContentDisposition(
+    response.headers.get("Content-Disposition"),
+    "Orders_Export.csv"
+  );
+  triggerBlobDownload(blob, filename);
 }
 
 export type ImportChunkRow = {

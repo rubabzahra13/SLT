@@ -9,14 +9,19 @@ import type { MTDRecord } from "@/types";
 
 type MarkPaidConfirmModalProps = {
   open: boolean;
-  record: MTDRecord | null;
+  record?: MTDRecord | null;
+  /** Bulk: move every unpaid mix for one producer. */
+  producerName?: string | null;
+  mixCount?: number;
   onClose: () => void;
   onConfirm: () => void;
 };
 
 export function MarkPaidConfirmModal({
   open,
-  record,
+  record = null,
+  producerName = null,
+  mixCount = 0,
   onClose,
   onConfirm,
 }: MarkPaidConfirmModalProps) {
@@ -35,10 +40,12 @@ export function MarkPaidConfirmModal({
     };
   }, [open]);
 
-  if (!mounted || !open || !record) return null;
+  const isBulk = Boolean(producerName) && mixCount > 0 && !record;
+  if (!mounted || !open || (!record && !isBulk)) return null;
 
-  const assigned = getDisplayAssignedProducer(record);
-  const invoice = record.invoice?.trim();
+  const assigned = record ? getDisplayAssignedProducer(record) : producerName;
+  const invoice = record?.invoice?.trim();
+  const mixLabel = `${mixCount} mix${mixCount === 1 ? "" : "es"}`;
 
   return createPortal(
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
@@ -61,24 +68,42 @@ export function MarkPaidConfirmModal({
             id="mark-paid-title"
             className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-brand-ink"
           >
-            Mark as paid?
+            {isBulk ? "Mark all as paid?" : "Mark as paid?"}
           </h2>
           <p className="mt-2 text-[13px] leading-relaxed text-brand-ink-secondary">
-            {titleCase(record.programName)}
-            {invoice ? (
+            {isBulk ? (
               <>
-                {" "}
-                · <span className="font-semibold text-brand-ink">#{invoice}</span>
+                <span className="font-semibold text-brand-ink">
+                  {producerName}
+                </span>
+                {" · "}
+                {mixLabel} will be marked as paid and moved to the payroll
+                archive.
               </>
-            ) : null}
-            {assigned ? (
+            ) : (
               <>
-                {" "}
-                ·{" "}
-                <span className="font-semibold text-brand-ink">{assigned}</span>
+                {titleCase(record!.programName)}
+                {invoice ? (
+                  <>
+                    {" "}
+                    ·{" "}
+                    <span className="font-semibold text-brand-ink">
+                      #{invoice}
+                    </span>
+                  </>
+                ) : null}
+                {assigned ? (
+                  <>
+                    {" "}
+                    ·{" "}
+                    <span className="font-semibold text-brand-ink">
+                      {assigned}
+                    </span>
+                  </>
+                ) : null}{" "}
+                will move to the payroll archive.
               </>
-            ) : null}{" "}
-            will move to the payroll archive.
+            )}
           </p>
         </div>
 
@@ -95,7 +120,7 @@ export function MarkPaidConfirmModal({
             onClick={onConfirm}
             className="py-3.5 text-[15px] font-semibold text-brand-success transition hover:bg-brand-success/10"
           >
-            Mark paid
+            {isBulk ? "Mark all as paid" : "Mark paid"}
           </button>
         </div>
       </div>

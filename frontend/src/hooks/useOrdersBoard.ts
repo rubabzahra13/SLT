@@ -300,16 +300,28 @@ function orderMatchesActiveBoard(
   if ((q.search || "").trim()) return false;
   if (q.source === "manual" && !order.isManualEntry) return false;
   if (q.source === "form" && order.isManualEntry) return false;
-  if (q.formType && (order.formType || "") !== q.formType) return false;
+  // "all" / empty = every form + subtype (one paginated board query).
+  const formScope = (q.formType || "").trim();
   if (
-    q.cheerFormSubtype &&
-    (order.cheerFormSubtype || "") !== q.cheerFormSubtype
+    formScope &&
+    formScope.toLowerCase() !== "all" &&
+    (order.formType || "") !== formScope
   ) {
     return false;
   }
+  const cheerScope = (q.cheerFormSubtype || "").trim();
   if (
-    q.danceFormSubtype &&
-    (order.danceFormSubtype || "") !== q.danceFormSubtype
+    cheerScope &&
+    cheerScope.toLowerCase() !== "all" &&
+    (order.cheerFormSubtype || "") !== cheerScope
+  ) {
+    return false;
+  }
+  const danceScope = (q.danceFormSubtype || "").trim();
+  if (
+    danceScope &&
+    danceScope.toLowerCase() !== "all" &&
+    (order.danceFormSubtype || "") !== danceScope
   ) {
     return false;
   }

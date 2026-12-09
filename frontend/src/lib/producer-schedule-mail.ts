@@ -1,6 +1,11 @@
 import { formatDisplayDate } from "@/lib/dates";
 import { todayIso } from "@/lib/date-filters";
 import {
+  buildXlsx,
+  bytesToBase64,
+  type ExcelColumnDef,
+} from "@/lib/excel-xlsx";
+import {
   PRODUCER_SCHEDULE_COLUMNS,
   type ProducerFacingScheduleRow,
 } from "@/lib/export-csv";
@@ -37,11 +42,30 @@ function htmlMultiline(value: string): string {
 
 function cellValue(row: ProducerFacingScheduleRow, key: string): string {
   const value = row[key];
-  return String(value ?? "-");
+  const text = String(value ?? "").trim();
+  if (!text || text === "-" || text === "None") return "";
+  return text;
+}
+
+function scheduleExcelColumns(): ExcelColumnDef[] {
+  return PRODUCER_SCHEDULE_COLUMNS.map((column) => ({
+    key: column.key,
+    label: column.label,
+    widthChars:
+      column.key === "programName"
+        ? 28
+        : column.key === "mixStartDate" || column.key === "mixEndDate"
+          ? 14
+          : column.key === "package"
+            ? 16
+            : column.key === "timeLimit"
+              ? 12
+              : Math.max(14, Math.min(26, column.label.length + 3)),
+  }));
 }
 
 export function scheduleAttachmentFilename(producerName: string): string {
-  return `Schedule_${producerName.replace(/\s+/g, "_")}_${todayIso()}.xls`;
+  return `Schedule_${producerName.replace(/\s+/g, "_")}_${todayIso()}.xlsx`;
 }
 
 export function buildScheduleMailDraft(
@@ -188,57 +212,31 @@ export function renderScheduleMailHtml(
 </html>`;
 }
 
-/** Excel-compatible HTML attachment: opens directly in Microsoft Excel. */
+/** Real .xlsx attachment — sized columns + brand colors, no format warning. */
 export function generateScheduleExcelAttachment(
-  rows: ProducerFacingScheduleRow[]
-): string {
-  const headerCells = PRODUCER_SCHEDULE_COLUMNS.map(
-    (column) => `<th>${escapeHtml(column.label)}</th>`
-  ).join("");
+  rows: ProducerFacingScheduleRow[],
+  options?: { producerName?: string }
+): Uint8Array {
+  const producerName = options?.producerName?.trim() || "";
+  const subtitle = ["Producer Schedule", producerName]
+    .filter(Boolean)
+    .join(" · ");
 
-  const bodyRows = rows
-    .map((row) => {
-      const cells = PRODUCER_SCHEDULE_COLUMNS.map(
-        (column) => `<td>${escapeHtml(cellValue(row, column.key))}</td>`
-      ).join("");
-      return `<tr>${cells}</tr>`;
-    })
-    .join("");
-
-  return `<html xmlns:o="urn:schemas-microsoft-com:office:office"
-xmlns:x="urn:schemas-microsoft-com:office:excel"
-xmlns="http://www.w3.org/TR/REC-html40">
-<head>
-<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
-<!--[if gte mso 9]><xml>
-<x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet>
-<x:Name>Schedule</x:Name>
-<x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions>
-</x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook>
-</xml><![endif]-->
-<style>
-table { border-collapse: collapse; }
-th, td { border: 1px solid #cccccc; padding: 6px 8px; font-size: 11pt; white-space: nowrap; }
-th { background: #eef7fb; font-weight: bold; }
-</style>
-</head>
-<body>
-<table>
-<thead><tr>${headerCells}</tr></thead>
-<tbody>${bodyRows}</tbody>
-</table>
-</body>
-</html>`;
+  return buildXlsx({
+    sheetName: "Schedule",
+    title: "Sounds Like That",
+    subtitle,
+    metaLine: `${rows.length} scheduled mix${rows.length === 1 ? "" : "es"}`,
+    columns: scheduleExcelColumns(),
+    rows: rows as unknown as Record<string, string | number | null | undefined>[],
+  });
 }
 
 export function stringToBase64(value: string): string {
-  const bytes = new TextEncoder().encode(value);
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary);
+  return bytesToBase64(new TextEncoder().encode(value));
 }
+
+export { bytesToBase64 };
 
 export {
   assertGmailAttachmentWithinLimit,

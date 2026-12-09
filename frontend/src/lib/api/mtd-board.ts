@@ -1,3 +1,7 @@
+import {
+  filenameFromContentDisposition,
+  triggerBlobDownload,
+} from "@/lib/csv-download";
 import { API_BASE_URL, apiClient } from "./client";
 import { transformMTDRecord, type BackendMTDRecord } from "./mtd";
 import type { MTDRecord } from "@/types";
@@ -17,6 +21,8 @@ export type MtdBoardQuery = {
   category?: string;
   search?: string;
   status?: string;
+  /** Assigned producer name / initials / id — toolbar Producer filter. */
+  assignedProducer?: string;
   /** Inclusive Timestamp window (ISO) — table Date filter. */
   createdAfter?: string;
   createdBefore?: string;
@@ -32,6 +38,9 @@ function mtdQueryString(q: MtdBoardQuery): string {
   if (q.category) qs.set("category", q.category);
   if (q.search) qs.set("search", q.search);
   if (q.status) qs.set("status", q.status);
+  if (q.assignedProducer && q.assignedProducer !== "all") {
+    qs.set("assigned_producer", q.assignedProducer);
+  }
   if (q.createdAfter) qs.set("created_after", q.createdAfter);
   if (q.createdBefore) qs.set("created_before", q.createdBefore);
   qs.set("page_size", String(q.pageSize ?? 50));
@@ -101,10 +110,9 @@ export async function downloadMtdBoardCsv(
     throw new Error(`Export failed: ${response.status}`);
   }
   const blob = await response.blob();
-  const href = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = href;
-  a.download = "mtd_export.csv";
-  a.click();
-  URL.revokeObjectURL(href);
+  const filename = filenameFromContentDisposition(
+    response.headers.get("Content-Disposition"),
+    "MTD_Export.csv"
+  );
+  triggerBlobDownload(blob, filename);
 }

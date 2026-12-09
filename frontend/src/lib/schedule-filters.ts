@@ -9,6 +9,7 @@ import {
   type CheerFormSubtypeFilter,
   type DanceFormSubtypeFilter,
   type OrderFormType,
+  type OrderFormTypeFilter,
 } from "@/types";
 
 const CHEER_PRODUCER_CATEGORIES = [
@@ -34,10 +35,17 @@ function producerSupportsAnyCategory(
 
 export function producerMatchesScheduleFormFilter(
   producer: Producer,
-  form: OrderFormType,
+  form: OrderFormTypeFilter,
   cheerSubtype: CheerFormSubtypeFilter,
   danceSubtype: DanceFormSubtypeFilter
 ): boolean {
+  // All forms: any producer who can work at least one concrete form category.
+  if (form === "all") {
+    return ORDER_FORM_TABS.some((tab) =>
+      producerMatchesScheduleFormFilter(producer, tab.id, "all", "all")
+    );
+  }
+
   if (form === "school-all-star-cheer") {
     if (cheerSubtype === "all") {
       return producerSupportsAnyCategory(producer, CHEER_PRODUCER_CATEGORIES);
@@ -60,7 +68,7 @@ export function producerMatchesScheduleFormFilter(
 
 export function countProducersByForm(
   producers: Producer[]
-): Record<OrderFormType, number> {
+): Partial<Record<OrderFormTypeFilter, number>> {
   const counts = Object.fromEntries(
     ORDER_FORM_TABS.map(({ id }) => [id, 0])
   ) as Record<OrderFormType, number>;
@@ -80,7 +88,12 @@ export function countProducersByForm(
     }
   }
 
-  return counts;
+  // Unique producers across forms (not a sum — one person can cover many forms).
+  const allTotal = producers.filter((producer) =>
+    producerMatchesScheduleFormFilter(producer, "all", "all", "all")
+  ).length;
+
+  return { ...counts, all: allTotal };
 }
 
 export function countProducersByCheerSubtype(
@@ -130,10 +143,12 @@ export function countProducersByDanceSubtype(
 }
 
 export function scheduleFormFilterLabel(
-  form: OrderFormType,
+  form: OrderFormTypeFilter,
   cheerSubtype: CheerFormSubtypeFilter,
   danceSubtype: DanceFormSubtypeFilter
 ): string {
+  if (form === "all") return "All forms";
+
   if (form === "school-all-star-cheer" && cheerSubtype !== "all") {
     return (
       CHEER_FORM_SUBTABS_WITH_ALL.find(({ id }) => id === cheerSubtype)?.label ??

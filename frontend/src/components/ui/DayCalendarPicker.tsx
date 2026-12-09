@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 import { Check, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import clsx from "clsx";
 import { HoverTip } from "@/components/ui/HoverTip";
+import { formatDisplayDate } from "@/lib/dates";
 
 const WEEKDAY_LABELS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 const MONTH_OPTIONS = [
@@ -362,9 +363,11 @@ export function DayCalendarPicker({
 
   useLayoutEffect(() => {
     if (!open) return;
+    // Prefer selected value; otherwise open on current month/year (clamped
+    // into min/max) — not the min bound, which jumps to past years.
     const seed =
       resolveValueDate(value) ??
-      parseIsoToLocalDate(effectiveMinIso) ??
+      parseIsoToLocalDate(todayIso) ??
       new Date();
     if (yearless) {
       setViewMonth(new Date(referenceYear, seed.getMonth(), 1));
@@ -604,11 +607,17 @@ export function DayCalendarPicker({
               const disabled = isDayDisabled(iso);
               const tip =
                 dayTitle?.(iso, disabled) ??
-                (!yearless && iso < todayIso
-                  ? "Past day"
-                  : !yearless && !disabled && todayIso === iso
-                    ? "Today"
-                    : undefined);
+                (!disabled && !yearless && iso === todayIso
+                  ? "Today"
+                  : disabled && !yearless && iso > todayIso
+                    ? "Date is in the future"
+                    : disabled && !yearless && iso < effectiveMinIso
+                      ? `Must be on or after ${formatDisplayDate(effectiveMinIso)}`
+                      : disabled && !yearless && iso > effectiveMaxIso
+                        ? `Must be on or before ${formatDisplayDate(effectiveMaxIso)}`
+                        : disabled
+                          ? "Unavailable on this day"
+                          : undefined);
               const tone = dayTone?.(iso, disabled);
               const dayButton = (
                 <button

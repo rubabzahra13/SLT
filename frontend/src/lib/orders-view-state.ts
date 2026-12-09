@@ -8,6 +8,7 @@ import type {
   CheerFormSubtypeFilter,
   DanceFormSubtypeFilter,
   OrderFormType,
+  OrderFormTypeFilter,
   OrderSourceFilter,
   OrderViewRangeFilter,
 } from "@/types";
@@ -15,7 +16,7 @@ import type {
 const STORAGE_KEY = "slt_orders_view_state";
 
 export type OrdersViewState = {
-  form?: OrderFormType;
+  form?: OrderFormTypeFilter;
   cheerSubtype?: CheerFormSubtypeFilter;
   danceSubtype?: DanceFormSubtypeFilter;
   /** Active range filters (empty / omitted = All). Legacy single value still accepted. */
@@ -27,7 +28,8 @@ export type OrdersViewState = {
   tableFilters?: Partial<MTDTableFilterState>;
 };
 
-const VALID_FORMS: OrderFormType[] = [
+const VALID_FORMS: OrderFormTypeFilter[] = [
+  "all",
   "school-all-star-cheer",
   "school-all-star-dance",
   "marching-band",
@@ -97,7 +99,9 @@ export function ordersReturnViewState(
   let cheerSubtype = stored.cheerSubtype;
   let danceSubtype = stored.danceSubtype;
   if (typeof window !== "undefined") {
-    const formRaw = sessionStorage.getItem("slt_orders_form") as OrderFormType | null;
+    const formRaw = sessionStorage.getItem(
+      "slt_orders_form"
+    ) as OrderFormTypeFilter | null;
     if (formRaw && VALID_FORMS.includes(formRaw)) form = formRaw;
     const cheerRaw = sessionStorage.getItem(
       "slt_orders_cheer_subtype"
@@ -121,7 +125,7 @@ export function ordersReturnViewState(
 
 /** Board query for Back-to-Orders warm — keep in lockstep with Orders page. */
 export function ordersBoardQueryForReturn(state?: OrdersViewState | null): {
-  formType?: OrderFormType;
+  formType?: OrderFormTypeFilter;
   cheerFormSubtype?: string;
   danceFormSubtype?: string;
   source?: OrderSourceFilter;
@@ -216,8 +220,8 @@ export function parseOrdersViewFromSearchParams(
 ): OrdersViewState {
   const state: OrdersViewState = {};
   const form = searchParams.get("form");
-  if (form && VALID_FORMS.includes(form as OrderFormType)) {
-    state.form = form as OrderFormType;
+  if (form && VALID_FORMS.includes(form as OrderFormTypeFilter)) {
+    state.form = form as OrderFormTypeFilter;
   }
   const cheer = searchParams.get("cheer");
   if (cheer && VALID_CHEER.includes(cheer as CheerFormSubtypeFilter)) {

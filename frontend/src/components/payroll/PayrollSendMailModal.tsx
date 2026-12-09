@@ -6,6 +6,7 @@ import clsx from "clsx";
 import {
   AlertCircle,
   Check,
+  Download,
   FileSpreadsheet,
   Loader2,
   Mail,
@@ -13,11 +14,16 @@ import {
   Send,
   X,
 } from "lucide-react";
+import { triggerExcelDownload } from "@/lib/csv-download";
 import {
   producerStatementColumnsForRows,
   type ProducerFacingPayrollRow,
 } from "@/lib/export-csv";
-import type { PayrollMailDraft } from "@/lib/producer-payroll-mail";
+import {
+  buildPayrollAttachmentPresentation,
+  generatePayrollExcelAttachment,
+  type PayrollMailDraft,
+} from "@/lib/producer-payroll-mail";
 
 export type PayrollSendPreviewItem = {
   producerName: string;
@@ -35,10 +41,163 @@ type PayrollSendMailModalProps = {
   canSend: boolean;
   isSending: boolean;
   onSend: () => void;
+  /**
+   * Resolve statement rows for the Excel attachment preview when the mail
+   * preview kept rows empty (large Send scopes).
+   */
+  resolveAttachmentRows?: (
+    item: PayrollSendPreviewItem
+  ) => ProducerFacingPayrollRow[];
   sendError?: string | null;
   sent?: boolean;
   sentSummary?: string | null;
 };
+
+/** In-app view of the Excel attachment — same presentation model as the .xlsx. */
+function PayrollAttachmentViewer({
+  filename,
+  producerName,
+  periodLabel,
+  rows,
+  onClose,
+}: {
+  filename: string;
+  producerName: string;
+  periodLabel: string;
+  rows: ProducerFacingPayrollRow[];
+  onClose: () => void;
+}) {
+  const presentation = buildPayrollAttachmentPresentation(rows, {
+    producerName,
+    periodLabel,
+  });
+
+  const handleDownload = () => {
+    triggerExcelDownload(
+      filename,
+      generatePayrollExcelAttachment(rows, {
+        producerName,
+        periodLabel,
+      })
+    );
+  };
+
+  return (
+    <div className="absolute inset-0 z-20 flex flex-col bg-brand-elevated">
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-brand-line/60 px-5 py-3.5">
+        <div className="min-w-0">
+          <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-brand-ink-tertiary">
+            Email attachment
+          </p>
+          <p className="mt-0.5 truncate text-[13px] font-semibold text-brand-ink">
+            {filename}
+          </p>
+          <p className="mt-0.5 text-[11px] text-brand-ink-tertiary">
+            Exact file producers open from email
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={handleDownload}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-brand-line/70 bg-white px-3 py-1.5 text-[12px] font-semibold text-brand-ink transition hover:border-brand-orange/40 hover:bg-brand-orange-soft/35 hover:text-brand-orange"
+          >
+            <Download className="h-3.5 w-3.5" strokeWidth={2} />
+            Download
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg px-3 py-1.5 text-[12px] font-semibold text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink"
+          >
+            Back to email
+          </button>
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-auto bg-brand-bg/50 p-4">
+        <div className="overflow-hidden rounded-xl border border-brand-line/70 bg-white shadow-[var(--shadow-premium-sm)]">
+          <div className="bg-brand-signature px-4 py-3.5">
+            <p className="text-[15px] font-bold tracking-[-0.02em] text-white">
+              {presentation.title}
+            </p>
+          </div>
+          <div className="bg-brand-blue px-4 py-2.5">
+            <p className="text-[12px] font-semibold text-brand-ink">
+              {presentation.subtitle}
+            </p>
+          </div>
+          <p className="border-b border-brand-line/50 px-4 py-2 text-[11px] text-brand-ink-secondary">
+            {presentation.metaLine}
+          </p>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-max border-collapse text-left">
+              <thead>
+                <tr className="bg-brand-blue-soft">
+                  {presentation.columns.map((column) => (
+                    <th
+                      key={column.key}
+                      className={clsx(
+                        "whitespace-nowrap border-b border-brand-blue/40 px-3 py-2.5 text-[10px] font-bold uppercase tracking-wider text-brand-ink",
+                        column.money && "text-right"
+                      )}
+                    >
+                      {column.label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {presentation.rows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={Math.max(presentation.columns.length, 1)}
+                      className="px-3 py-8 text-center text-[12px] text-brand-ink-tertiary"
+                    >
+                      No line items in this attachment.
+                    </td>
+                  </tr>
+                ) : (
+                  presentation.rows.map((row, index) => (
+                    <tr
+                      key={presentation.sourceRows[index]?.recId || index}
+                      className={clsx(
+                        "border-b border-brand-line/40",
+                        index % 2 === 1 ? "bg-brand-surface" : "bg-white"
+                      )}
+                    >
+                      {presentation.columns.map((column) => {
+                        const value = row[column.key] || "";
+                        const isProgram = column.key === "programName";
+                        const isTotal = column.key === "totalPayout";
+                        return (
+                          <td
+                            key={column.key}
+                            className={clsx(
+                              "whitespace-nowrap px-3 py-2 text-[12px]",
+                              column.money && "text-right tabular-nums",
+                              isProgram && "font-semibold text-brand-ink",
+                              isTotal && "font-semibold text-brand-success",
+                              !isProgram &&
+                                !isTotal &&
+                                "text-brand-ink-secondary"
+                            )}
+                          >
+                            {value}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function PayrollMailTablePreview({ rows }: { rows: ProducerFacingPayrollRow[] }) {
   const columns = producerStatementColumnsForRows(rows);
@@ -100,9 +259,11 @@ function PayrollMailTablePreview({ rows }: { rows: ProducerFacingPayrollRow[] })
 function PayrollMailPreview({
   draft,
   rows,
+  onViewAttachment,
 }: {
   draft: PayrollMailDraft;
   rows: ProducerFacingPayrollRow[];
+  onViewAttachment?: () => void;
 }) {
   return (
     <div className="overflow-hidden rounded-2xl border border-brand-line/70 bg-white shadow-[var(--shadow-premium-sm)] ring-1 ring-inset ring-brand-line/15">
@@ -139,12 +300,28 @@ function PayrollMailPreview({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 rounded-xl border border-brand-line/50 bg-brand-orange-soft/20 px-3 py-2.5">
+        <button
+          type="button"
+          onClick={onViewAttachment}
+          disabled={!onViewAttachment}
+          title="View the Excel attachment that will be emailed"
+          className={clsx(
+            "flex w-full items-center gap-2 rounded-xl border border-brand-line/50 bg-brand-orange-soft/20 px-3 py-2.5 text-left transition",
+            onViewAttachment
+              ? "hover:border-brand-orange/40 hover:bg-brand-orange-soft/35 active:scale-[0.995]"
+              : "cursor-default"
+          )}
+        >
           <Paperclip className="h-4 w-4 shrink-0 text-brand-orange" strokeWidth={2} />
-          <span className="min-w-0 truncate text-[12px] font-medium text-brand-ink">
+          <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-brand-ink">
             {draft.attachmentFilename}
           </span>
-        </div>
+          {onViewAttachment ? (
+            <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wide text-brand-orange">
+              View
+            </span>
+          ) : null}
+        </button>
 
         <p className="text-[14px] font-semibold text-brand-ink">{draft.greeting}</p>
         <p className="text-[13px] leading-relaxed text-brand-ink-secondary">{draft.intro}</p>
@@ -174,19 +351,29 @@ export function PayrollSendMailModal({
   canSend,
   isSending,
   onSend,
+  resolveAttachmentRows,
   sendError,
   sent = false,
   sentSummary,
 }: PayrollSendMailModalProps) {
   const [mounted, setMounted] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [attachmentView, setAttachmentView] = useState<{
+    filename: string;
+    producerName: string;
+    periodLabel: string;
+    rows: ProducerFacingPayrollRow[];
+  } | null>(null);
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
   useEffect(() => {
-    if (open) setActiveIndex(0);
+    if (open) {
+      setActiveIndex(0);
+      setAttachmentView(null);
+    }
   }, [open, items]);
 
   useEffect(() => {
@@ -309,47 +496,74 @@ export function PayrollSendMailModal({
               ) : null}
 
               {activeItem ? (
-                <PayrollMailPreview draft={activeItem.draft} rows={activeItem.rows} />
+                <PayrollMailPreview
+                  draft={activeItem.draft}
+                  rows={activeItem.rows}
+                  onViewAttachment={() => {
+                    const rows =
+                      activeItem.rows.length > 0
+                        ? activeItem.rows
+                        : resolveAttachmentRows?.(activeItem) ?? [];
+                    setAttachmentView({
+                      filename: activeItem.draft.attachmentFilename,
+                      producerName: activeItem.producerName,
+                      periodLabel: activeItem.draft.periodLabel,
+                      rows,
+                    });
+                  }}
+                />
               ) : null}
             </>
           )}
         </div>
 
-        <div className="flex flex-col border-t border-black/[0.08]">
-          {sent ? (
-            <button
-              type="button"
-              onClick={onClose}
-              className="py-3.5 text-[15px] font-semibold text-brand-signature transition hover:bg-brand-signature/8"
-            >
-              Done
-            </button>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={onSend}
-                disabled={!canSend || isSending}
-                className="inline-flex items-center justify-center gap-2 border-b border-black/[0.08] py-3.5 text-[15px] font-semibold text-brand-signature transition hover:bg-brand-signature/8 disabled:cursor-not-allowed disabled:text-brand-ink-tertiary disabled:hover:bg-transparent"
-              >
-                {isSending ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Send className="h-4 w-4" />
-                )}
-                {sendLabel}
-              </button>
+        {attachmentView ? null : (
+          <div className="flex flex-col border-t border-black/[0.08]">
+            {sent ? (
               <button
                 type="button"
                 onClick={onClose}
-                disabled={isSending}
-                className="py-3.5 text-[15px] font-medium text-brand-ink transition hover:bg-brand-bg disabled:cursor-not-allowed disabled:opacity-50"
+                className="py-3.5 text-[15px] font-semibold text-brand-signature transition hover:bg-brand-signature/8"
               >
-                Cancel
+                Done
               </button>
-            </>
-          )}
-        </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={onSend}
+                  disabled={!canSend || isSending}
+                  className="inline-flex items-center justify-center gap-2 border-b border-black/[0.08] py-3.5 text-[15px] font-semibold text-brand-signature transition hover:bg-brand-signature/8 disabled:cursor-not-allowed disabled:text-brand-ink-tertiary disabled:hover:bg-transparent"
+                >
+                  {isSending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Send className="h-4 w-4" />
+                  )}
+                  {sendLabel}
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  disabled={isSending}
+                  className="py-3.5 text-[15px] font-medium text-brand-ink transition hover:bg-brand-bg disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {attachmentView ? (
+          <PayrollAttachmentViewer
+            filename={attachmentView.filename}
+            producerName={attachmentView.producerName}
+            periodLabel={attachmentView.periodLabel}
+            rows={attachmentView.rows}
+            onClose={() => setAttachmentView(null)}
+          />
+        ) : null}
       </div>
     </div>,
     document.body

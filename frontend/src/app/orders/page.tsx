@@ -29,8 +29,17 @@ import { MatchBeforeMtdModal } from "@/components/orders/MatchBeforeMtdModal";
 import { OrderFormEditModal } from "@/components/orders/OrderFormEditModal";
 import { DeleteOrderConfirmModal } from "@/components/orders/DeleteOrderConfirmModal";
 import { OrdersCsvExportModal } from "@/components/orders/OrdersCsvExportModal";
+import { OrdersColumnsMenu } from "@/components/orders/OrdersColumnsMenu";
 import { OrderRequirementsCell } from "@/components/orders/OrderRequirementsCell";
 import { OrderDataStatusBadge, OrderAssignmentStatusBadge } from "@/components/orders/OrderStatusDropdown";
+import { useAuth } from "@/context/AuthContext";
+import {
+  DEFAULT_ORDERS_COLUMN_PREFS,
+  ORDERS_COLUMN_VISIBILITY_CHANGED_EVENT,
+  applyOrdersColumnPrefs,
+  readOrdersColumnPrefs,
+  type OrdersColumnPrefs,
+} from "@/lib/orders-column-visibility";
 import { recordIsRushOrder } from "@/lib/forward-order-mail";
 import {
   formatMusicAffiliateDisplay,
@@ -117,6 +126,7 @@ import {
   getRecordMusicAffiliateInfo,
   isOrderScheduledAndAssigned,
   matchesMTDSearch,
+  MTD_SORT_BY_OPTIONS,
   resolveMTDFormMeta,
   sortMTDRecordsBySortKey,
 } from "@/lib/mtd-filters";
@@ -168,6 +178,7 @@ import {
   type MTDRecord,
   type Order,
   type OrderFormType,
+  type OrderFormTypeFilter,
   type OrderSourceFilter,
   type OrderViewRangeFilter,
   type PriceCompliance,
@@ -186,11 +197,21 @@ const ORDERS_CSV_RANGE_LABELS: Record<OrderViewRangeFilter, string> = {
   flagged: "Flagged",
 };
 
-const DEFAULT_FORM: OrderFormType = "school-all-star-cheer";
+const DEFAULT_FORM: OrderFormTypeFilter = "all";
 const DEFAULT_CHEER_SUBTYPE: CheerFormSubtypeFilter = "all-star-cheer";
 const DEFAULT_DANCE_SUBTYPE: DanceFormSubtypeFilter = "pom";
+/** New Order fallback when Form menu is All forms. */
+const DEFAULT_MANUAL_FORM: OrderFormType = "school-all-star-cheer";
 
-const VALID_ORDER_FORMS: OrderFormType[] = [
+const VALID_ORDER_FORMS: OrderFormTypeFilter[] = [
+  "all",
+  "school-all-star-cheer",
+  "school-all-star-dance",
+  "marching-band",
+  "sports-entertainment",
+  "school-anthem",
+];
+const CONCRETE_ORDER_FORMS: OrderFormType[] = [
   "school-all-star-cheer",
   "school-all-star-dance",
   "marching-band",
@@ -213,7 +234,7 @@ const VALID_DANCE_SUBTYPES: DanceFormSubtypeFilter[] = [
 
 /** Sync read so the first board query matches last visit (no default→restore refetch flash). */
 function readStoredOrdersFilters(searchParams: URLSearchParams | null): {
-  form: OrderFormType;
+  form: OrderFormTypeFilter;
   cheerSubtype: CheerFormSubtypeFilter;
   danceSubtype: DanceFormSubtypeFilter;
 } {
@@ -223,8 +244,8 @@ function readStoredOrdersFilters(searchParams: URLSearchParams | null): {
   if (typeof window === "undefined") {
     return {
       form:
-        formParam && VALID_ORDER_FORMS.includes(formParam as OrderFormType)
-          ? (formParam as OrderFormType)
+        formParam && VALID_ORDER_FORMS.includes(formParam as OrderFormTypeFilter)
+          ? (formParam as OrderFormTypeFilter)
           : DEFAULT_FORM,
       cheerSubtype:
         cheerParam && VALID_CHEER_SUBTYPES.includes(cheerParam as CheerFormSubtypeFilter)
@@ -238,11 +259,13 @@ function readStoredOrdersFilters(searchParams: URLSearchParams | null): {
   }
   const stored = loadOrdersViewState();
   const formFromUrl =
-    formParam && VALID_ORDER_FORMS.includes(formParam as OrderFormType)
-      ? (formParam as OrderFormType)
+    formParam && VALID_ORDER_FORMS.includes(formParam as OrderFormTypeFilter)
+      ? (formParam as OrderFormTypeFilter)
       : null;
   const formFromSession = (() => {
-    const raw = sessionStorage.getItem("slt_orders_form") as OrderFormType | null;
+    const raw = sessionStorage.getItem(
+      "slt_orders_form"
+    ) as OrderFormTypeFilter | null;
     if (raw && VALID_ORDER_FORMS.includes(raw)) return raw;
     if (stored?.form && VALID_ORDER_FORMS.includes(stored.form)) return stored.form;
     return null;
@@ -384,12 +407,37 @@ function OrdersPageContent() {
     isLoading,
     addAlert,
   } = useAppState();
+  const { user } = useAuth();
 
   // Do not hydrate full live MTD on Orders — board + counts are enough.
   // (ensureLiveMtdLoaded here raced Magento and made sidebar clicks feel stuck.)
 
   const router = useRouter();
   const searchParams = useSearchParams();
+  const [columnPrefs, setColumnPrefs] = useState<OrdersColumnPrefs>(() =>
+    typeof window !== "undefined"
+      ? readOrdersColumnPrefs(user?.id)
+      : {
+          hidden: [...DEFAULT_ORDERS_COLUMN_PREFS.hidden],
+          order: [...DEFAULT_ORDERS_COLUMN_PREFS.order],
+        }
+  );
+
+  useEffect(() => {
+    setColumnPrefs(readOrdersColumnPrefs(user?.id));
+    const onChange = () => {
+      setColumnPrefs(readOrdersColumnPrefs(user?.id));
+    };
+    window.addEventListener(ORDERS_COLUMN_VISIBILITY_CHANGED_EVENT, onChange);
+    window.addEventListener("storage", onChange);
+    return () => {
+      window.removeEventListener(
+        ORDERS_COLUMN_VISIBILITY_CHANGED_EVENT,
+        onChange
+      );
+      window.removeEventListener("storage", onChange);
+    };
+  }, [user?.id]);
   const assignedParam = searchParams.get("assigned");
   const scheduleParam = searchParams.get("schedule");
   const focusParam = searchParams.get("focus");
@@ -426,7 +474,7 @@ function OrdersPageContent() {
   const [filtersReady, setFiltersReady] = useState(
     () => typeof window !== "undefined"
   );
-  const [formState, setFormState] = useState<OrderFormType>(() =>
+  const [formState, setFormState] = useState<OrderFormTypeFilter>(() =>
     readStoredOrdersFilters(
       new URLSearchParams(Array.from(searchParams.entries()))
     ).form
@@ -465,7 +513,7 @@ function OrdersPageContent() {
 
   const [form, setForm] = [
     formState,
-    (next: OrderFormType) => {
+    (next: OrderFormTypeFilter) => {
       setFormState(next);
       if (typeof window !== "undefined") sessionStorage.setItem("slt_orders_form", next);
     },
@@ -527,10 +575,10 @@ function OrdersPageContent() {
 
   useEffect(() => {
     if (!formParam) return;
-    if (validOrderForms.includes(formParam as OrderFormType)) {
-      setForm(formParam as OrderFormType);
+    if (validOrderForms.includes(formParam as OrderFormTypeFilter)) {
+      setForm(formParam as OrderFormTypeFilter);
     }
-  }, [formParam]);
+  }, [formParam, validOrderForms, setForm]);
 
   // Deep-link subtypes without switchForm (that resets range → All flicker).
   useEffect(() => {
@@ -638,6 +686,7 @@ function OrdersPageContent() {
 
   const boardQuery = useMemo(() => {
     const search = searchQuery.trim() || undefined;
+    // form_type=all → one paginated query (backend skips form filter). No N×form fetches.
     return {
       formType: form,
       cheerFormSubtype:
@@ -653,6 +702,11 @@ function OrdersPageContent() {
         : serializeOrdersRangeFilters(rangeFilters),
       sortBy: tableFilters.sortBy ?? "newest",
       excludeFlagged: true as boolean,
+      assignedProducer:
+        tableFilters.assignedProducer &&
+        tableFilters.assignedProducer !== "All"
+          ? tableFilters.assignedProducer
+          : undefined,
       createdAfter: createdAtBounds.createdAfter,
       createdBefore: createdAtBounds.createdBefore,
     };
@@ -664,6 +718,7 @@ function OrdersPageContent() {
     searchQuery,
     rangeFilters,
     tableFilters.sortBy,
+    tableFilters.assignedProducer,
     createdAtBounds,
   ]);
   const {
@@ -689,6 +744,8 @@ function OrdersPageContent() {
     const t = window.setTimeout(() => setMatchPoolEnabled(true), 4000);
     return () => window.clearTimeout(t);
   }, [boardLoading]);
+  // All-forms match pool is still one paged query (not per-form). Skip until
+  // the board is quiet so we don't stack two unscoped Supabase reads.
   const { orders: matchPool } = useOrdersMatchPool({
     enabled: matchPoolEnabled,
     formType: form,
@@ -830,6 +887,8 @@ function OrdersPageContent() {
   const categoryFilteredBoard = useMemo(
     () =>
       boardRecords.filter((rec) => {
+        // All forms: keep every form + subtype from the paginated board page.
+        if (form === "all") return true;
         const linked =
           (rec.orderId ? orderById.get(rec.orderId) : undefined) ||
           orderById.get(rec.id);
@@ -951,7 +1010,9 @@ function OrdersPageContent() {
   const csvExportFilters = useMemo(() => {
     const lines: { label: string; value: string }[] = [];
     const formLabel =
-      ORDER_FORM_TABS.find((tab) => tab.id === form)?.label ?? form;
+      form === "all"
+        ? "All forms"
+        : ORDER_FORM_TABS.find((tab) => tab.id === form)?.label ?? form;
     lines.push({ label: "Form", value: formLabel });
 
     if (form === "school-all-star-cheer") {
@@ -983,18 +1044,50 @@ function OrdersPageContent() {
             .join(" + ");
     lines.push({ label: "Status", value: statusLabel });
 
+    if (
+      tableFilters.assignedProducer &&
+      tableFilters.assignedProducer !== "All"
+    ) {
+      lines.push({
+        label: "Assigned producer",
+        value: tableFilters.assignedProducer,
+      });
+    }
+    if (
+      tableFilters.requestedProducer &&
+      tableFilters.requestedProducer !== "All"
+    ) {
+      lines.push({
+        label: "Requested producer",
+        value: tableFilters.requestedProducer,
+      });
+    }
+    if (tableFilters.packageTier && tableFilters.packageTier !== "All") {
+      lines.push({ label: "Package", value: tableFilters.packageTier });
+    }
+
     const timestampLabel = getDateFilterLabel(tableFilters.dateFilter);
     const timestampBounds = getDateFilterBoundsLabel(tableFilters.dateFilter);
-    lines.push({
-      label: "Timestamp",
-      value: timestampBounds
-        ? `${timestampLabel} (${timestampBounds})`
-        : timestampLabel,
-    });
+    if (tableFilters.dateFilter.type !== "all") {
+      lines.push({
+        label: "Timestamp",
+        value: timestampBounds
+          ? `${timestampLabel} (${timestampBounds})`
+          : timestampLabel,
+      });
+    }
 
-    const search = searchQuery.trim();
+    const search = searchInput.trim() || searchQuery.trim();
     if (search) {
       lines.push({ label: "Search", value: search });
+    }
+
+    const sortLabel =
+      MTD_SORT_BY_OPTIONS.find(
+        (o) => o.value === (tableFilters.sortBy ?? "newest")
+      )?.label ?? "Newest";
+    if ((tableFilters.sortBy ?? "newest") !== "newest") {
+      lines.push({ label: "Sort", value: sortLabel });
     }
 
     return lines;
@@ -1004,8 +1097,9 @@ function OrdersPageContent() {
     danceSubtype,
     sourceFilter,
     rangeFilters,
+    searchInput,
     searchQuery,
-    tableFilters.dateFilter,
+    tableFilters,
   ]);
 
   // Alert when a row changes Orders status tab so it doesn't look like it vanished.
@@ -1129,18 +1223,21 @@ function OrdersPageContent() {
   const warmMatchData = useCallback(() => {
     // Overlap route + match pool with the click (same idea as sidebar boards).
     router.prefetch("/orders/match");
+    // Match UI is form-scoped; All forms → warm default manual form only.
+    const matchForm: OrderFormType =
+      form === "all" ? DEFAULT_MANUAL_FORM : form;
     void prefetchOrdersMatchData({
-      formType: form,
+      formType: matchForm,
       cheerFormSubtype:
-        form === "school-all-star-cheer" ? cheerSubtype : undefined,
+        matchForm === "school-all-star-cheer" ? cheerSubtype : undefined,
       danceFormSubtype:
-        form === "school-all-star-dance" ? danceSubtype : undefined,
+        matchForm === "school-all-star-dance" ? danceSubtype : undefined,
     });
   }, [router, form, cheerSubtype, danceSubtype]);
 
   const warmBoardQuery = useCallback(
     (patch: {
-      formType?: OrderFormType;
+      formType?: OrderFormTypeFilter;
       cheerFormSubtype?: string;
       danceFormSubtype?: string;
       range?: string;
@@ -1556,24 +1653,54 @@ function OrdersPageContent() {
     orderById,
   ]);
 
-  /** CSV respects active status chips (server AND) even though the table filters locally. */
+  /** CSV follows toolbar: form, source, status chips, search, sort, date, assigned producer. */
   const confirmExportFilteredOrdersCsv = useCallback(() => {
     setCsvExportBusy(true);
+    const search = searchInput.trim() || searchQuery.trim() || undefined;
     void downloadOrdersBoardCsv({
       ...boardQuery,
+      search,
       range: serializeOrdersRangeFilters(rangeFilters),
+      sortBy: tableFilters.sortBy ?? "newest",
+      assignedProducer:
+        tableFilters.assignedProducer &&
+        tableFilters.assignedProducer !== "All"
+          ? tableFilters.assignedProducer
+          : undefined,
+      createdAfter: createdAtBounds.createdAfter,
+      createdBefore: createdAtBounds.createdBefore,
     })
       .then(() => setCsvExportOpen(false))
       .catch(() => {
         /* user can retry */
       })
       .finally(() => setCsvExportBusy(false));
-  }, [boardQuery, rangeFilters]);
+  }, [
+    boardQuery,
+    rangeFilters,
+    searchInput,
+    searchQuery,
+    tableFilters.sortBy,
+    tableFilters.assignedProducer,
+    createdAtBounds,
+  ]);
 
   // Form / subtype menu chips: server totals only. Mixing page-local rows
   // zeroed other forms on every tab switch (184↔0↔185 flicker).
   const formCounts = useMemo(() => {
-    return (boardCounts.by_form_type || {}) as Record<OrderFormType, number>;
+    const byForm = (boardCounts.by_form_type || {}) as Record<
+      OrderFormType,
+      number
+    >;
+    // Sum form-agnostic chips — counts.all is scoped to the active form query,
+    // so it would undercount "All forms" while sitting on Cheer/Dance/etc.
+    const allTotal = CONCRETE_ORDER_FORMS.reduce(
+      (sum, id) => sum + (byForm[id] ?? 0),
+      0
+    );
+    return { ...byForm, all: allTotal } as Partial<
+      Record<OrderFormTypeFilter, number>
+    >;
   }, [boardCounts.by_form_type]);
 
   const cheerSubtypeCounts = useMemo(() => {
@@ -1614,9 +1741,15 @@ function OrdersPageContent() {
 
   // Land on a subtype that actually has rows (POM default is often empty).
   const switchForm = useCallback(
-    (next: OrderFormType) => {
+    (next: OrderFormTypeFilter) => {
       resetRangeToAll();
       setForm(next);
+      if (next === "all") {
+        // Subtype menus are hidden; clear concrete subtype scopes from the query.
+        setCheerSubtype(DEFAULT_CHEER_SUBTYPE);
+        setDanceSubtype(DEFAULT_DANCE_SUBTYPE);
+        return;
+      }
       if (next === "school-all-star-cheer") {
         const nextCheer =
           CHEER_FORM_SUBTABS.find((t) => (cheerSubtypeCounts[t.id] ?? 0) > 0)
@@ -1653,15 +1786,15 @@ function OrdersPageContent() {
     router.prefetch("/orders/flagged");
   }, [router]);
 
-  // Default form is Cheer; demo/live boards often only have Dance/Anthem.
-  // Once per load (when URL doesn't pin ?form=), land on a form that has rows.
-  // Skip when session already restored a form (filtersReady + stored preference).
+  // Default is All forms. Once per load (when URL doesn't pin ?form=), only
+  // bounce if a concrete form was restored empty. Skip when session already
+  // restored a preference (filtersReady + stored form).
   const didAutoSelectForm = useRef(false);
   useEffect(() => {
     // Prefer board counts over waiting on full AppState bootstrap (isLoading).
     if (didAutoSelectForm.current || !filtersReady) return;
     if (!boardCountsReady && isLoading) return;
-    if (formParam && validOrderForms.includes(formParam as OrderFormType)) {
+    if (formParam && validOrderForms.includes(formParam as OrderFormTypeFilter)) {
       didAutoSelectForm.current = true;
       return;
     }
@@ -1670,12 +1803,17 @@ function OrdersPageContent() {
       didAutoSelectForm.current = true;
       return;
     }
+    // Default All forms — never auto-switch away from it.
+    if (form === "all") {
+      didAutoSelectForm.current = true;
+      return;
+    }
     if (formCountRecords.length === 0) return;
     if ((formCounts[form] ?? 0) > 0) {
       didAutoSelectForm.current = true;
       return;
     }
-    const nextForm = validOrderForms.find((id) => (formCounts[id] ?? 0) > 0);
+    const nextForm = CONCRETE_ORDER_FORMS.find((id) => (formCounts[id] ?? 0) > 0);
     if (!nextForm) {
       didAutoSelectForm.current = true;
       return;
@@ -1741,14 +1879,20 @@ function OrdersPageContent() {
 
   // Table columns aligned with MTD layout and styling
   const columns: Column<MTDRecord>[] = useMemo(() => {
+    // Mixed All-forms board: show columns that apply to any form in the mix.
     const showMusicAffiliate =
-      form === "school-all-star-cheer" || form === "school-all-star-dance";
-    const showCouponCode = formSupportsCouponCode(form);
+      form === "all" ||
+      form === "school-all-star-cheer" ||
+      form === "school-all-star-dance";
+    const showCouponCode =
+      form === "all" || formSupportsCouponCode(form);
     // Magento / New Order: no Requested Editor on Anthem, Sports, Band, Youth Rec.
-    const showFormProducer = formHasRequestedProducer(
-      form,
-      cheerSubtype === "all" ? undefined : cheerSubtype
-    );
+    const showFormProducer =
+      form === "all" ||
+      formHasRequestedProducer(
+        form,
+        cheerSubtype === "all" ? undefined : cheerSubtype
+      );
     const programHeader = getProgramColumnHeader(
       form,
       cheerSubtype === "all" ? undefined : cheerSubtype,
@@ -2871,6 +3015,11 @@ function OrdersPageContent() {
     pricingRevision,
   ]);
 
+  const visibleColumns = useMemo(
+    () => applyOrdersColumnPrefs(columns, columnPrefs),
+    [columns, columnPrefs]
+  );
+
   return (
     <OrdersLookupProvider orders={ordersForUi}>
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -2891,7 +3040,7 @@ function OrdersPageContent() {
         exportAction={{
           label: "CSV",
           title:
-            "Export current Orders filters to CSV (server query: search, form, range)",
+            "Export current Orders filters to CSV (form, source, status, search, filters)",
           onClick: () => setCsvExportOpen(true),
         }}
         headerActions={
@@ -3000,7 +3149,7 @@ function OrdersPageContent() {
             sourceServerCounts={
               boardCountsReady
                 ? ordersSourceMenuCounts(boardCounts, {
-                    formType: form,
+                    formType: form === "all" ? undefined : form,
                     cheerFormSubtype:
                       form === "school-all-star-cheer"
                         ? cheerSubtype
@@ -3012,6 +3161,7 @@ function OrdersPageContent() {
                   })
                 : null
             }
+            includeAllFormOption
             rangeFilter={rangeFilters}
             onRangeFilterChange={setRangeFilters}
             allOrdersCount={boardCountsReady ? allOrdersCount : undefined}
@@ -3035,20 +3185,17 @@ function OrdersPageContent() {
             onCheerSubtypeChange={switchCheerSubtype}
             onDanceSubtypeChange={switchDanceSubtype}
             onFormMenuIntent={() => {
-              // Warm the busiest other form at the subtype switchForm will land on.
-              const peer = (
-                [
-                  "school-all-star-cheer",
-                  "school-all-star-dance",
-                  "school-anthem",
-                  "marching-band",
-                  "sports-entertainment",
-                ] as OrderFormType[]
-              )
-                .filter((id) => id !== form)
-                .sort(
-                  (a, b) => (formCounts[b] ?? 0) - (formCounts[a] ?? 0)
-                )[0];
+              // Warm one sibling board only — never prefetch every form (CPU/DB).
+              if (form !== "all") {
+                warmBoardQuery({
+                  formType: "all",
+                  cheerFormSubtype: "",
+                  danceFormSubtype: "",
+                });
+              }
+              const peer = CONCRETE_ORDER_FORMS.filter((id) => id !== form).sort(
+                (a, b) => (formCounts[b] ?? 0) - (formCounts[a] ?? 0)
+              )[0];
               if (!peer || (formCounts[peer] ?? 0) <= 0) return;
               if (peer === "school-all-star-cheer") {
                 const nextCheer =
@@ -3080,6 +3227,14 @@ function OrdersPageContent() {
             }}
             onFormOptionIntent={(next) => {
               // Must match switchForm's landing subtype or prefetch misses the real key.
+              if (next === "all") {
+                warmBoardQuery({
+                  formType: "all",
+                  cheerFormSubtype: "",
+                  danceFormSubtype: "",
+                });
+                return;
+              }
               if (next === "school-all-star-cheer") {
                 const nextCheer =
                   CHEER_FORM_SUBTABS.find(
@@ -3137,6 +3292,14 @@ function OrdersPageContent() {
               }))
             }
             onPricingClick={openPricingReference}
+            afterSort={
+              <OrdersColumnsMenu
+                grouped
+                userId={user?.id}
+                prefs={columnPrefs}
+                onPrefsChange={setColumnPrefs}
+              />
+            }
           />
         }
       />
@@ -3146,7 +3309,7 @@ function OrdersPageContent() {
           <DataTable
             key={`${form}-${cheerSubtype}-${danceSubtype}-${tableFilterKey}`}
             data={filtered}
-            columns={columns}
+            columns={visibleColumns}
             rowKey={(rec) => {
               const linked =
                 (rec.orderId ? orderById.get(rec.orderId) : undefined) ||
@@ -3271,7 +3434,7 @@ function OrdersPageContent() {
       <AddNewOrderModal
         open={addNewOrderOpen}
         onClose={() => setAddNewOrderOpen(false)}
-        initialFormType={form}
+        initialFormType={form === "all" ? DEFAULT_MANUAL_FORM : form}
         initialCheerSubtype={cheerSubtype}
         initialDanceSubtype={danceSubtype}
         onAdd={async (draft) => {

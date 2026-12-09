@@ -1,4 +1,5 @@
 import { MAX_GMAIL_ATTACHMENT_BASE64_CHARS } from "@/lib/gmail-attachments";
+import { XLSX_MIME, bytesToBase64 } from "@/lib/excel-xlsx";
 
 /**
  * Eagerly build every producer’s statement only for tiny Send scopes.
@@ -16,7 +17,7 @@ export const STATEMENT_EXCEL_RAW_SAFE_CHARS = Math.floor(
 
 /** Rough in-memory cost signal for statement line items. */
 export function estimateStatementPayloadChars(rowCount: number): number {
-  // ~400 chars/row for CSV-ish; Excel HTML is heavier — bias high.
+  // ~400 chars/row for CSV-ish; Excel workbook is heavier — bias high.
   return Math.max(0, rowCount) * 900;
 }
 
@@ -37,22 +38,22 @@ export type StatementMailAttachment = {
 /**
  * Pick the smallest email attachment that fits under Vercel’s body cap.
  * Returns null when even CSV is too large — caller should send body-only
- * and trigger a local CSV download instead.
+ * and trigger a local download instead.
  */
 export function pickStatementMailAttachment(args: {
   producerName: string;
-  excelHtml: string;
+  excelBytes: Uint8Array;
   csvText: string;
   excelFilename: string;
   csvFilename: string;
   toBase64: (value: string) => string;
 }): StatementMailAttachment | null {
-  const excelB64 = args.toBase64(args.excelHtml);
+  const excelB64 = bytesToBase64(args.excelBytes);
   if (excelB64.length <= MAX_GMAIL_ATTACHMENT_BASE64_CHARS) {
     return {
-      filename: args.excelFilename,
+      filename: args.excelFilename.replace(/\.xls$/i, ".xlsx"),
       content_base64: excelB64,
-      mime_type: "application/vnd.ms-excel",
+      mime_type: XLSX_MIME,
     };
   }
 

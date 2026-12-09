@@ -12,19 +12,18 @@ import {
 import { useAuth } from "@/context/AuthContext";
 import { useAppEmailTemplates } from "@/context/AppStateContext";
 import {
-  calculateDateBounds,
-  payPeriodRangeLabel,
-  payPeriodRangeToDateFilter,
-  todayIso,
-  type PayPeriodRange,
+  sendPeriodLabel,
+  sendPeriodModeLabel,
+  sendPeriodWeekLines,
+  type SendPeriodSelection,
+  type StatementDateRange,
 } from "@/lib/date-filters";
-import { toCanonicalIsoDate } from "@/lib/dates";
 import { ApiClientError } from "@/lib/api/client";
 import { getGmailStatus, sendGmailEmail } from "@/lib/api/gmail";
+import { datedExcelFilename, triggerExcelDownload } from "@/lib/csv-download";
 import {
   getProducerFacingPayrollRows,
   producerFacingPayrollRowsToCsv,
-  triggerCsvDownload,
   type ProducerFacingPayrollRow,
 } from "@/lib/export-csv";
 import {
@@ -40,6 +39,7 @@ import {
   sortPayrollSendProducerNames,
   sortPayrollSendProducerNamesLean,
 } from "@/lib/payroll-send-sort";
+import { markStatementRowsSent } from "@/lib/payroll-statement-sent";
 import {
   pickStatementMailAttachment,
   shouldBuildStatementRowsEagerly,
@@ -53,7 +53,7 @@ type PayrollSendPanelProps = {
   producerNames: string[];
   categoryProducers: Producer[];
   selectedSendEditor: string;
-  payPeriod: PayPeriodRange;
+  sendPeriod: SendPeriodSelection;
   payrollRecords: MTDRecord[];
   allOrders: Order[];
   producers: Producer[];
@@ -112,14 +112,14 @@ export function PayrollSendPanel({
   producerNames,
   categoryProducers,
   selectedSendEditor,
-  payPeriod,
+  sendPeriod,
   payrollRecords,
   allOrders,
   producers,
   payrollAddons = [],
   sortBy = "newest",
 }: PayrollSendPanelProps) {
-  const { token, isViewOnly } = useAuth();
+  const { token, isViewOnly, user } = useAuth();
   const { emailTemplates } = useAppEmailTemplates();
   const [gmailConnected, setGmailConnected] = useState(false);
   const [gmailFrom, setGmailFrom] = useState<string | null>(null);
@@ -134,23 +134,12 @@ export function PayrollSendPanel({
   const [sent, setSent] = useState(false);
   const [sentSummary, setSentSummary] = useState<string | null>(null);
 
-  const payPeriodFilter = useMemo(
-    () => payPeriodRangeToDateFilter(payPeriod),
-    [payPeriod]
+  const periodLabel = useMemo(() => sendPeriodLabel(sendPeriod), [sendPeriod]);
+  const periodWeekLines = useMemo(
+    () => sendPeriodWeekLines(sendPeriod),
+    [sendPeriod]
   );
-
-  const periodLabel = useMemo(() => payPeriodRangeLabel(payPeriod), [payPeriod]);
-
-  const filterPeriod = useMemo(() => {
-    const bounds = calculateDateBounds(
-      payPeriodFilter.type,
-      payPeriodFilter.value
-    );
-    return {
-      start: bounds.start ? toCanonicalIsoDate(bounds.start) : "",
-      end: bounds.end ? toCanonicalIsoDate(bounds.end) : "",
-    };
-  }, [payPeriodFilter]);
+  const filterPeriods: StatementDateRange[] = sendPeriod.ranges;
 
   const viewingAll = selectedSendEditor === "all";
   const sendLayout = viewingAll ? "together" : "separate";
@@ -208,7 +197,7 @@ export function PayrollSendPanel({
           allOrders,
           producers,
           name,
-          filterPeriod,
+          filterPeriods,
           payrollAddons,
           orderById
         )
@@ -221,7 +210,7 @@ export function PayrollSendPanel({
     payrollRecords,
     allOrders,
     producers,
-    filterPeriod,
+    filterPeriods,
     payrollAddons,
     orderById,
   ]);
@@ -230,7 +219,7 @@ export function PayrollSendPanel({
 
   useEffect(() => {
     rowCacheRef.current = new Map();
-  }, [payrollRecords, allOrders, producers, filterPeriod, payrollAddons, orderById]);
+  }, [payrollRecords, allOrders, producers, filterPeriods, payrollAddons, orderById]);
 
   const getRowsForProducer = useCallback(
     (name: string): ProducerFacingPayrollRow[] => {
@@ -244,7 +233,7 @@ export function PayrollSendPanel({
         allOrders,
         producers,
         name,
-        filterPeriod,
+        filterPeriods,
         payrollAddons,
         orderById
       );
@@ -262,7 +251,7 @@ export function PayrollSendPanel({
       payrollRecords,
       allOrders,
       producers,
-      filterPeriod,
+      filterPeriods,
       payrollAddons,
       orderById,
     ]
@@ -339,6 +328,11 @@ export function PayrollSendPanel({
     emailTemplates.producer_payroll,
   ]);
 
+  const resolveAttachmentRows = useCallback(
+    (item: PayrollSendPreviewItem) => getRowsForProducer(item.producerName),
+    [getRowsForProducer]
+  );
+
   const downloadTargets = useCallback(
     async (targets: string[]) => {
       if (targets.length === 0) {
@@ -350,18 +344,23 @@ export function PayrollSendPanel({
 
       setIsDownloading(true);
       try {
-        // One producer at a time — never hold every statement CSV in memory.
+        // Browser-only xlsx from rows already loaded — no Vercel/Supabase hit.
+        // Stagger so bulk download does not freeze the tab or trip multi-download block.
         for (let i = 0; i < targets.length; i += 1) {
           const targetName = targets[i];
           const rows = getRowsForProducer(targetName);
-          const csv = producerFacingPayrollRowsToCsv(rows);
-          triggerCsvDownload(
-            `Payroll_Producer_Statement_${targetName.replace(/\s+/g, "_")}_${todayIso()}.csv`,
-            csv
+          triggerExcelDownload(
+            datedExcelFilename(
+              `Payroll_Producer_Statement_${targetName.replace(/\s+/g, "_")}`
+            ),
+            generatePayrollExcelAttachment(rows, {
+              producerName: targetName,
+              periodLabel,
+            })
           );
           if (i < targets.length - 1) {
             await new Promise<void>((resolve) => {
-              window.setTimeout(resolve, 120);
+              window.setTimeout(resolve, 90);
             });
           }
         }
@@ -369,7 +368,7 @@ export function PayrollSendPanel({
         setIsDownloading(false);
       }
     },
-    [getRowsForProducer]
+    [getRowsForProducer, periodLabel]
   );
 
   const handleDownload = useCallback(() => {
@@ -394,15 +393,18 @@ export function PayrollSendPanel({
         categoryLabel,
         emailTemplates.producer_payroll
       );
-      const excelHtml = generatePayrollExcelAttachment(rows);
+      const excelBytes = generatePayrollExcelAttachment(rows, {
+        producerName,
+        periodLabel,
+      });
       const csvText = producerFacingPayrollRowsToCsv(rows);
       const csvFilename = draft.attachmentFilename.replace(
-        /\.xls$/i,
+        /\.xlsx$/i,
         ".csv"
-      );
+      ).replace(/\.xls$/i, ".csv");
       const attachment = pickStatementMailAttachment({
         producerName,
-        excelHtml,
+        excelBytes,
         csvText,
         excelFilename: draft.attachmentFilename,
         csvFilename,
@@ -411,13 +413,13 @@ export function PayrollSendPanel({
 
       const bodyNote =
         attachment === null
-          ? `\n\n(Attachment omitted — statement too large for email. A CSV download was started in your browser.)\n`
+          ? `\n\n(Attachment omitted — statement too large for email. A spreadsheet download was started in your browser.)\n`
           : attachment.mime_type === "text/csv"
             ? `\n\n(Full statement attached as CSV — Excel exceeded the email size limit.)\n`
             : "";
 
       if (attachment === null) {
-        triggerCsvDownload(csvFilename, csvText);
+        triggerExcelDownload(draft.attachmentFilename, excelBytes);
       }
 
       await sendGmailEmail(
@@ -464,6 +466,12 @@ export function PayrollSendPanel({
         const targetName = targets[i];
         try {
           await sendStatementToProducer(targetName);
+          const rows = getRowsForProducer(targetName);
+          markStatementRowsSent(
+            user?.id,
+            targetName,
+            rows.map((row) => row.recId)
+          );
           sentNames.push(targetName);
         } catch (err) {
           const message =
@@ -498,7 +506,7 @@ export function PayrollSendPanel({
 
       setIsSending(false);
     },
-    [canSend, sendStatementToProducer]
+    [canSend, sendStatementToProducer, getRowsForProducer, user?.id]
   );
 
   const openSendModalFor = useCallback(
@@ -536,7 +544,7 @@ export function PayrollSendPanel({
       shouldConfirmBulkStatementSend(targetProducerNames.length)
     ) {
       const ok = window.confirm(
-        `Send ${targetProducerNames.length} statements for Last 2 weeks? Emails go one at a time. Oversized Excel attachments fall back to CSV or a local download.`
+        `Send ${targetProducerNames.length} statements? Emails go one at a time. Oversized Excel attachments fall back to CSV or a local download.`
       );
       if (!ok) return;
     }
@@ -571,9 +579,37 @@ export function PayrollSendPanel({
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {canExport ? (
           <div className="mb-4 shrink-0 space-y-3 border-b border-brand-line/60 pb-4">
-            <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-brand-ink">
-              Statements for {statementCount} editor{statementCount === 1 ? "" : "s"}
-            </h2>
+            <div className="min-w-0 space-y-1.5">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-brand-ink-tertiary">
+                Results for {sendPeriodModeLabel(sendPeriod)} only
+              </p>
+              <div className="space-y-1">
+                {periodWeekLines.map((line) => (
+                  <h2
+                    key={line.label}
+                    className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[15px] font-semibold tracking-[-0.01em] text-brand-ink"
+                  >
+                    <span className="text-[12px] font-semibold uppercase tracking-[0.06em] text-brand-ink-tertiary">
+                      {line.label}
+                    </span>
+                    <span>{line.range}</span>
+                  </h2>
+                ))}
+              </div>
+              <p className="text-[12px] leading-relaxed text-brand-ink-secondary">
+                Showing active mixes and VOs in this date range only.
+                {!viewingAll && activeProducerName ? (
+                  <>
+                    {" "}
+                    Viewing{" "}
+                    <span className="font-semibold text-brand-ink">
+                      {activeProducerName}
+                    </span>
+                    .
+                  </>
+                ) : null}
+              </p>
+            </div>
 
             <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
               <p className="min-w-0 text-[12px] leading-relaxed text-brand-ink-secondary">
@@ -586,18 +622,8 @@ export function PayrollSendPanel({
                 </span>{" "}
                 {categoryLabel
                   ? `${categoryLabel} producers`
-                  : "Producers"}{" "}
-                have statements in {periodLabel}.
-                {!viewingAll && activeProducerName ? (
-                  <>
-                    {" "}
-                    Viewing{" "}
-                    <span className="font-semibold text-brand-ink">
-                      {activeProducerName}
-                    </span>
-                    .
-                  </>
-                ) : null}
+                  : "producers"}{" "}
+                have statements in this period.
               </p>
 
               <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -706,8 +732,8 @@ export function PayrollSendPanel({
               sendLayout={sendLayout}
               selectedProducer={viewingAll ? "all" : selectedSendEditor}
               onProducerChange={() => {}}
-              selectedPeriod={payPeriodFilter}
-              onPeriodChange={() => {}}
+              filterPeriods={filterPeriods}
+              periodLabel={periodLabel}
               allowedProducerNames={targetProducerNames}
               payrollRecords={payrollRecords}
               allOrders={allOrders}
@@ -733,11 +759,15 @@ export function PayrollSendPanel({
               </span>
               <div>
                 <p className="text-[13px] font-semibold text-brand-ink">
-                  No statements to send
+                  No statements in this period
                 </p>
                 <p className="mt-1 text-[12px] leading-relaxed text-brand-ink-secondary">
-                  No completed mixes or voiceovers in {periodLabel}. Adjust the
-                  producer or pay period, then try again.
+                  Nothing matched{" "}
+                  <span className="font-semibold text-brand-ink">
+                    {periodLabel}
+                  </span>
+                  . Go back and choose a different date range, or pick another
+                  producer.
                 </p>
               </div>
             </div>
@@ -753,6 +783,7 @@ export function PayrollSendPanel({
         canSend={canSend && (modalTargets?.length ?? 0) > 0}
         isSending={isSending}
         onSend={handleConfirmSend}
+        resolveAttachmentRows={resolveAttachmentRows}
         sendError={sendError}
         sent={sent}
         sentSummary={sentSummary}

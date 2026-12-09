@@ -502,7 +502,7 @@ export function ordersActiveFormTotal(
     danceFormSubtype?: string;
   }
 ): number {
-  const form = opts.formType;
+  const form = isConcreteSubtype(opts.formType) ? opts.formType : undefined;
   const cheer = opts.cheerFormSubtype;
   const dance = opts.danceFormSubtype;
   if (
@@ -543,7 +543,7 @@ export function ordersRangeTabTotal(
     danceFormSubtype?: string;
   }
 ): number {
-  const form = opts.formType || undefined;
+  const form = isConcreteSubtype(opts.formType) ? opts.formType : undefined;
   const cheer = opts.cheerFormSubtype;
   const dance = opts.danceFormSubtype;
   const cheerSub =
@@ -680,7 +680,7 @@ function completeCrossTotal(
 ): number | null {
   const maps = completeCrossMaps(counts, assignment);
   if (!maps || typeof maps.global !== "number") return null;
-  const form = opts.formType || undefined;
+  const form = isConcreteSubtype(opts.formType) ? opts.formType : undefined;
   if (form === "school-all-star-cheer" && isConcreteSubtype(opts.cheerFormSubtype)) {
     return maps.byCheer?.[opts.cheerFormSubtype!] ?? 0;
   }
@@ -720,7 +720,7 @@ export function ordersSourceMenuCounts(
     danceFormSubtype?: string;
   }
 ): { both: number; form: number; manual: number } {
-  const form = opts.formType;
+  const form = isConcreteSubtype(opts.formType) ? opts.formType : undefined;
   const cheer = opts.cheerFormSubtype;
   const dance = opts.danceFormSubtype;
   let formN: number | undefined;

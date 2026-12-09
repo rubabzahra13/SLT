@@ -1,29 +1,32 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
 import {
   ArrowLeft,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Download,
   FileSpreadsheet,
   Send,
   User,
 } from "lucide-react";
 import type { MTDRecord, Order, Producer, PayrollAddon } from "@/types";
-import { DateFilter, type DateFilterValue } from "@/components/ui/DateFilter";
 import { ProducerSelect } from "@/components/ui/ProducerSelect";
 import { Avatar } from "@/components/ui/Avatar";
+import { useAuth } from "@/context/AuthContext";
 import { formatPrice } from "@/lib/data";
-import { calculateDateBounds, todayIso } from "@/lib/date-filters";
-import { doDateRangesOverlap, toCanonicalIsoDate } from "@/lib/dates";
+import {
+  overlapsAnyStatementPeriod,
+  type StatementDateRange,
+} from "@/lib/date-filters";
+import { datedExcelFilename, triggerExcelDownload } from "@/lib/csv-download";
 import {
   getProducerFacingPayrollRows,
   isVoiceoverOnlyStatement,
   isVoiceoverStatementRow,
-  producerFacingPayrollRowsToCsv,
   producerStatementColumnsForRows,
-  triggerCsvDownload,
   type ProducerFacingPayrollRow,
   type ScheduleSendFormScope,
 } from "@/lib/export-csv";
@@ -33,12 +36,19 @@ import {
   sortPayrollSendProducerEntries,
   sortPayrollSendProducerNamesLean,
 } from "@/lib/payroll-send-sort";
+import { generatePayrollExcelAttachment } from "@/lib/producer-payroll-mail";
+import {
+  producerStatementSendChipStatus,
+  subscribePayrollStatementSent,
+  type StatementRowSendStatus,
+} from "@/lib/payroll-statement-sent";
 
 type ProducerStatementPreviewProps = {
   selectedProducer: string;
   onProducerChange: (producer: string) => void;
-  selectedPeriod: DateFilterValue;
-  onPeriodChange: (period: DateFilterValue) => void;
+  /** Union of pay windows from the Send period modal. */
+  filterPeriods: StatementDateRange[];
+  periodLabel?: string;
   payrollRecords: MTDRecord[];
   allOrders: Order[];
   producers: Producer[];
@@ -65,22 +75,82 @@ function formatMixAndVoSummary(mixCount: number, voCount: number): string {
   return `${mixLabel} · ${voCount} voiceover${voCount === 1 ? "" : "s"}`;
 }
 
-function StatementPreviewTable({ rows }: { rows: ProducerFacingPayrollRow[] }) {
+function StatementSendStatusChip({
+  status,
+}: {
+  status: StatementRowSendStatus | "mixed";
+}) {
+  if (!status) return null;
+  if (status === "sent") {
+    return (
+      <span className="inline-flex shrink-0 items-center rounded-md bg-brand-success/12 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-brand-success ring-1 ring-inset ring-brand-success/25">
+        Sent
+      </span>
+    );
+  }
+  if (status === "new") {
+    return (
+      <span className="inline-flex shrink-0 items-center rounded-md bg-brand-blue/12 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-brand-blue ring-1 ring-inset ring-brand-blue/25">
+        New
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1">
+      <span className="inline-flex items-center rounded-md bg-brand-success/12 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-brand-success ring-1 ring-inset ring-brand-success/25">
+        Sent
+      </span>
+      <span className="inline-flex items-center rounded-md bg-brand-blue/12 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-brand-blue ring-1 ring-inset ring-brand-blue/25">
+        New
+      </span>
+    </span>
+  );
+}
+
+/** Same page size as Payroll producer tables — keeps DOM/CPU light on large statements. */
+const STATEMENT_PREVIEW_PAGE_SIZE = 10;
+
+function StatementPreviewTable({
+  rows,
+  producerName,
+}: {
+  rows: ProducerFacingPayrollRow[];
+  producerName: string;
+}) {
   const voOnly = isVoiceoverOnlyStatement(rows);
   const columns = producerStatementColumnsForRows(rows);
 
+  const [page, setPage] = useState(0);
+  const totalPages = Math.max(
+    1,
+    Math.ceil(rows.length / STATEMENT_PREVIEW_PAGE_SIZE)
+  );
+  const safePage = Math.min(page, totalPages - 1);
+
+  useEffect(() => {
+    setPage(0);
+  }, [producerName, rows.length]);
+
+  const pageRows = useMemo(() => {
+    const start = safePage * STATEMENT_PREVIEW_PAGE_SIZE;
+    return rows.slice(start, start + STATEMENT_PREVIEW_PAGE_SIZE);
+  }, [rows, safePage]);
+
+  const rangeStart =
+    rows.length === 0 ? 0 : safePage * STATEMENT_PREVIEW_PAGE_SIZE + 1;
+  const rangeEnd = Math.min(
+    rows.length,
+    (safePage + 1) * STATEMENT_PREVIEW_PAGE_SIZE
+  );
+  const showPager = rows.length > STATEMENT_PREVIEW_PAGE_SIZE;
+
   return (
     <div className="dashboard-panel dashboard-panel-framed overflow-hidden rounded-2xl">
-      <div className="flex items-center justify-between border-b border-brand-line/70 bg-brand-surface/90 px-4 py-3">
-        <div className="flex items-center gap-2">
-          <FileSpreadsheet className="h-4 w-4 text-brand-orange" />
-          <h4 className="text-[13px] font-bold tracking-wide text-brand-ink">
-            Statement Data Preview (Matching CSV Export)
-          </h4>
-        </div>
-        <span className="font-mono text-[11px] text-brand-ink-tertiary">
-          {columns.length} columns
-        </span>
+      <div className="flex items-center gap-2 border-b border-brand-line/70 bg-brand-surface/90 px-4 py-3">
+        <FileSpreadsheet className="h-4 w-4 text-brand-orange" />
+        <h4 className="text-[13px] font-bold tracking-wide text-brand-ink">
+          Statement Data Preview (Matching Excel Export)
+        </h4>
       </div>
 
       <div className="overflow-x-auto scrollbar-hide">
@@ -114,47 +184,83 @@ function StatementPreviewTable({ rows }: { rows: ProducerFacingPayrollRow[] }) {
                   <div className="flex flex-col items-center justify-center gap-2">
                     <User className="h-8 w-8 text-brand-ink-tertiary/40" />
                     <p className="text-[14px] font-semibold text-brand-ink">
-                      No completed mixes in this pay period.
+                      No completed mixes or voiceovers for this producer.
                     </p>
                   </div>
                 </td>
               </tr>
             ) : (
-              rows.map((row, idx) => (
-                <tr
-                  key={row.recId || idx}
-                  className="transition-colors hover:bg-brand-orange-soft/20"
-                >
-                  <td className="px-3 py-2 text-center text-[12px] font-semibold tabular-nums text-brand-ink-tertiary">
-                    {idx + 1}
-                  </td>
-                  {columns.map((col) => {
-                    const val = row[col.key];
-                    const isTotalCol = col.key === "totalPayout";
-                    const isProgramCol = col.key === "programName";
+              pageRows.map((row, idx) => {
+                const rowNum =
+                  safePage * STATEMENT_PREVIEW_PAGE_SIZE + idx + 1;
+                return (
+                  <tr
+                    key={row.recId || rowNum}
+                    className="transition-colors hover:bg-brand-orange-soft/20"
+                  >
+                    <td className="px-3 py-2 text-center text-[12px] font-semibold tabular-nums text-brand-ink-tertiary">
+                      {rowNum}
+                    </td>
+                    {columns.map((col) => {
+                      const val = row[col.key];
+                      const isTotalCol = col.key === "totalPayout";
+                      const isProgramCol = col.key === "programName";
 
-                    return (
-                      <td
-                        key={col.key}
-                        className={`whitespace-nowrap px-3 py-2.5 text-[12px] ${
-                          isTotalCol
-                            ? "font-bold tabular-nums text-brand-success"
-                            : isProgramCol
-                              ? "font-semibold text-brand-ink"
-                              : "text-brand-ink-secondary"
-                        }`}
-                      >
-                        {/* "" = intentionally blank; nullish →: */}
-                        {val === "" ? "" : val ?? "-"}
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))
+                      return (
+                        <td
+                          key={col.key}
+                          className={`whitespace-nowrap px-3 py-2.5 text-[12px] ${
+                            isTotalCol
+                              ? "font-bold tabular-nums text-brand-success"
+                              : isProgramCol
+                                ? "font-semibold text-brand-ink"
+                                : "text-brand-ink-secondary"
+                          }`}
+                        >
+                          {val === "" ? "" : val ?? "-"}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
       </div>
+
+      {showPager ? (
+        <div className="flex items-center justify-between gap-3 border-t border-brand-line/70 bg-brand-surface/50 px-4 py-3">
+          <p className="text-[12px] font-medium text-brand-ink-tertiary">
+            {rangeStart}–{rangeEnd} of {rows.length}
+          </p>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage === 0}
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+              aria-label="Previous page"
+            >
+              <ChevronLeft className="h-4 w-4" strokeWidth={2} />
+            </button>
+            <span className="min-w-[4.5rem] text-center text-[12px] font-semibold tabular-nums text-brand-ink-secondary">
+              {safePage + 1} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages - 1}
+              onClick={() =>
+                setPage((p) => Math.min(totalPages - 1, p + 1))
+              }
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+              aria-label="Next page"
+            >
+              <ChevronRight className="h-4 w-4" strokeWidth={2} />
+            </button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -172,8 +278,8 @@ type PreviewSummary = {
 export function ProducerStatementPreview({
   selectedProducer,
   onProducerChange,
-  selectedPeriod,
-  onPeriodChange,
+  filterPeriods,
+  periodLabel,
   payrollRecords,
   allOrders,
   producers,
@@ -190,21 +296,27 @@ export function ProducerStatementPreview({
   sortBy = "newest",
   deferRows = false,
 }: ProducerStatementPreviewProps) {
+  const { user } = useAuth();
+  const sentEpoch = useSyncExternalStore(
+    subscribePayrollStatementSent,
+    () => {
+      if (typeof window === "undefined") return 0;
+      return (
+        window.localStorage.getItem(
+          `slt_payroll_statement_sent_v1_${user?.id || "anon"}`
+        )?.length ?? 0
+      );
+    },
+    () => 0
+  );
   const [activeTabProducer, setActiveTabProducer] = useState("");
-  const [collapsedProducers, setCollapsedProducers] = useState<Set<string>>(
-    () => new Set()
+  /** null = not initialized yet; treat every card as collapsed until names settle. */
+  const [collapsedProducers, setCollapsedProducers] = useState<Set<string> | null>(
+    null
   );
   const [loadedRowsByName, setLoadedRowsByName] = useState<
     Map<string, ProducerFacingPayrollRow[]>
   >(() => new Map());
-
-  const filterPeriod = useMemo(() => {
-    const bounds = calculateDateBounds(selectedPeriod.type, selectedPeriod.value);
-    return {
-      start: bounds.start ? toCanonicalIsoDate(bounds.start) : "",
-      end: bounds.end ? toCanonicalIsoDate(bounds.end) : "",
-    };
-  }, [selectedPeriod]);
 
   const orderById = useMemo(() => {
     const map = new Map<string, Order>();
@@ -223,7 +335,7 @@ export function ProducerStatementPreview({
         allOrders,
         producers,
         name,
-        filterPeriod,
+        filterPeriods,
         payrollAddons,
         orderById,
         formScope
@@ -232,16 +344,22 @@ export function ProducerStatementPreview({
       payrollRecords,
       allOrders,
       producers,
-      filterPeriod,
+      filterPeriods,
       payrollAddons,
       orderById,
       formScope,
     ]
   );
 
-  useEffect(() => {
-    setLoadedRowsByName(new Map());
-  }, [filterPeriod, payrollRecords, payrollAddons, formScope]);
+  // Data identity for cache invalidation — avoid wiping on referential churn alone.
+  const payrollRecordsKey = `${payrollRecords.length}:${payrollRecords[0]?.id ?? ""}:${payrollRecords[payrollRecords.length - 1]?.id ?? ""}`;
+  const payrollAddonsKey = `${payrollAddons.length}:${payrollAddons[0]?.id ?? ""}:${payrollAddons[payrollAddons.length - 1]?.id ?? ""}`;
+  const filterPeriodKey = filterPeriods
+    .map((r) => `${r.start}|${r.end}`)
+    .join(";");
+  const formScopeKey = formScope
+    ? `${formScope.form ?? ""}|${formScope.cheerSubtype ?? ""}|${formScope.danceSubtype ?? ""}`
+    : "";
 
   const activeProducerSummaries = useMemo((): PreviewSummary[] => {
     const allowed =
@@ -282,7 +400,7 @@ export function ProducerStatementPreview({
     const dateMatching = payrollRecords.filter((rec) => {
       const recStart = rec.completedAt || rec.mixStartDate || "";
       const recEnd = rec.completedAt || rec.mixEndDate || rec.mixStartDate || "";
-      return doDateRangesOverlap({ start: recStart, end: recEnd }, filterPeriod);
+      return overlapsAnyStatementPeriod(recStart, recEnd, filterPeriods);
     });
 
     const payoutByProducer = new Map<string, number>();
@@ -298,39 +416,32 @@ export function ProducerStatementPreview({
     // Include VO-only producers who have no mix rows in this period
     for (const addon of payrollAddons) {
       if (addon.addonType !== "voiceover") continue;
-      if (filterPeriod.start || filterPeriod.end) {
-        const linked =
-          (addon.mtdId &&
-            payrollRecords.find(
-              (r) => r.id === addon.mtdId || r.orderId === addon.mtdId
-            )) ||
-          (addon.orderId &&
-            payrollRecords.find(
-              (r) => r.orderId === addon.orderId || r.id === addon.orderId
-            )) ||
-          (addon.programName
-            ? payrollRecords.find(
-                (r) =>
-                  r.programName?.trim().toUpperCase() ===
-                  addon.programName.trim().toUpperCase()
-              )
-            : undefined);
-        const rangeStart =
-          linked?.completedAt || linked?.mixStartDate || addon.createdAt || "";
-        const rangeEnd =
-          linked?.completedAt ||
-          linked?.mixEndDate ||
-          linked?.mixStartDate ||
-          addon.createdAt ||
-          "";
-        if (
-          !doDateRangesOverlap(
-            { start: rangeStart, end: rangeEnd },
-            filterPeriod
-          )
-        ) {
-          continue;
-        }
+      const linked =
+        (addon.mtdId &&
+          payrollRecords.find(
+            (r) => r.id === addon.mtdId || r.orderId === addon.mtdId
+          )) ||
+        (addon.orderId &&
+          payrollRecords.find(
+            (r) => r.orderId === addon.orderId || r.id === addon.orderId
+          )) ||
+        (addon.programName
+          ? payrollRecords.find(
+              (r) =>
+                r.programName?.trim().toUpperCase() ===
+                addon.programName.trim().toUpperCase()
+            )
+          : undefined);
+      const rangeStart =
+        linked?.completedAt || linked?.mixStartDate || addon.createdAt || "";
+      const rangeEnd =
+        linked?.completedAt ||
+        linked?.mixEndDate ||
+        linked?.mixStartDate ||
+        addon.createdAt ||
+        "";
+      if (!overlapsAnyStatementPeriod(rangeStart, rangeEnd, filterPeriods)) {
+        continue;
       }
       const prodObj =
         (addon.producerId
@@ -370,7 +481,7 @@ export function ProducerStatementPreview({
     deferRows,
     payrollRecords,
     producers,
-    filterPeriod,
+    filterPeriods,
     allowedProducerNames,
     payrollAddons,
     sortBy,
@@ -387,51 +498,115 @@ export function ProducerStatementPreview({
 
   useEffect(() => {
     if (!embedded || sendLayout !== "together") return;
-    // Large / deferred: collapse every card until the user opens one.
-    if (deferRows) {
-      setCollapsedProducers(new Set(activeProducersInPeriod));
-      return;
-    }
-    setCollapsedProducers(new Set(activeProducersInPeriod.slice(1)));
-  }, [
-    embedded,
-    sendLayout,
-    producerNamesKey,
-    activeProducersInPeriod,
-    deferRows,
-  ]);
+    // Reset collapse only when the producer set changes — not when rows load
+    // (loading updates summaries and would otherwise re-collapse Expand all).
+    // First producer starts expanded so results are visible immediately.
+    const names = producerNamesKey
+      ? producerNamesKey.split("|").filter(Boolean)
+      : [];
+    setCollapsedProducers(new Set(names.slice(1)));
+  }, [embedded, sendLayout, producerNamesKey]);
 
-  const ensureRowsLoaded = useCallback(
-    (name: string) => {
-      if (!deferRows) return;
+  const isProducerCollapsed = useCallback(
+    (name: string) =>
+      collapsedProducers === null ? true : collapsedProducers.has(name),
+    [collapsedProducers]
+  );
+
+  const loadRowsForNames = useCallback(
+    (names: string[], opts?: { replace?: boolean; capCache?: boolean }) => {
+      if (!deferRows || names.length === 0) return;
+      const replace = opts?.replace === true;
+      const capCache = opts?.capCache === true;
       setLoadedRowsByName((prev) => {
-        if (prev.has(name)) return prev;
-        const rows = buildRowsFor(name);
-        const next = new Map(prev);
-        // Cap cache so expanding many cards cannot accumulate year-scale memory.
-        if (next.size >= 3) {
-          const oldest = next.keys().next().value;
-          if (oldest !== undefined) next.delete(oldest);
+        const next = replace
+          ? new Map<string, ProducerFacingPayrollRow[]>()
+          : new Map(prev);
+        let changed = replace;
+        for (const name of names) {
+          if (!replace && next.has(name)) continue;
+          if (capCache && next.size >= 3) {
+            const oldest = next.keys().next().value;
+            if (oldest !== undefined) next.delete(oldest);
+          }
+          next.set(name, buildRowsFor(name));
+          changed = true;
         }
-        next.set(name, rows);
-        return next;
+        return changed ? next : prev;
       });
     },
     [deferRows, buildRowsFor]
   );
 
+  const ensureRowsLoaded = useCallback(
+    (name: string, opts?: { capCache?: boolean }) => {
+      loadRowsForNames([name], { capCache: opts?.capCache !== false });
+    },
+    [loadRowsForNames]
+  );
+
+  // Keep expanded cards filled after VO/addon/board refreshes (was wiping to empty
+  // tables and looking like a leftover 2-week filter).
+  useEffect(() => {
+    if (!deferRows || sendLayout !== "together") return;
+    if (collapsedProducers === null) return;
+    const expanded = activeProducersInPeriod.filter(
+      (name) => !collapsedProducers.has(name)
+    );
+    if (expanded.length === 0) {
+      setLoadedRowsByName(new Map());
+      return;
+    }
+    loadRowsForNames(expanded, { replace: true });
+    // Intentionally keyed by data identity + expand set, not array identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- stable keys above
+  }, [
+    deferRows,
+    sendLayout,
+    filterPeriodKey,
+    payrollRecordsKey,
+    payrollAddonsKey,
+    formScopeKey,
+    producerNamesKey,
+    collapsedProducers,
+    loadRowsForNames,
+  ]);
+
   const toggleProducerCollapsed = (name: string) => {
+    const willExpand = isProducerCollapsed(name);
     setCollapsedProducers((prev) => {
-      const next = new Set(prev);
-      if (next.has(name)) {
-        next.delete(name);
-        ensureRowsLoaded(name);
-      } else {
-        next.add(name);
-      }
+      const base = prev ?? new Set(activeProducersInPeriod);
+      const next = new Set(base);
+      if (willExpand) next.delete(name);
+      else next.add(name);
       return next;
     });
+    if (willExpand) ensureRowsLoaded(name);
   };
+
+  const allProducersExpanded =
+    activeProducersInPeriod.length > 0 &&
+    activeProducersInPeriod.every((name) => !isProducerCollapsed(name));
+
+  const expandAllProducers = useCallback(() => {
+    const names = activeProducersInPeriod;
+    setCollapsedProducers(new Set());
+    loadRowsForNames(names, { replace: true });
+  }, [activeProducersInPeriod, loadRowsForNames]);
+
+  const collapseAllProducers = useCallback(() => {
+    setCollapsedProducers(new Set(activeProducersInPeriod));
+  }, [activeProducersInPeriod]);
+
+  // Show Expand all unless every card is open (first-expanded default still
+  // reads Expand all, and Expand all opens every producer including the first).
+  const toggleAllProducersCollapsed = useCallback(() => {
+    if (allProducersExpanded) {
+      collapseAllProducers();
+    } else {
+      expandAllProducers();
+    }
+  }, [allProducersExpanded, expandAllProducers, collapseAllProducers]);
 
   const currentProducerToView = useMemo(() => {
     if (selectedProducer !== "all") {
@@ -450,7 +625,10 @@ export function ProducerStatementPreview({
 
   useEffect(() => {
     if (!deferRows || !currentProducerToView) return;
-    if (sendLayout === "together" && collapsedProducers.has(currentProducerToView)) {
+    if (
+      sendLayout === "together" &&
+      isProducerCollapsed(currentProducerToView)
+    ) {
       return;
     }
     ensureRowsLoaded(currentProducerToView);
@@ -458,7 +636,7 @@ export function ProducerStatementPreview({
     deferRows,
     currentProducerToView,
     sendLayout,
-    collapsedProducers,
+    isProducerCollapsed,
     ensureRowsLoaded,
   ]);
 
@@ -515,9 +693,13 @@ export function ProducerStatementPreview({
 
   const handleDownloadCurrentProducer = () => {
     const rows = resolveRowsForName(currentProducerToView);
-    triggerCsvDownload(
-      `Payroll_Producer_Statement_${currentProducerToView.replace(/\s+/g, "_")}_${todayIso()}.csv`,
-      producerFacingPayrollRowsToCsv(rows)
+    triggerExcelDownload(
+      datedExcelFilename(
+        `Payroll_Producer_Statement_${currentProducerToView.replace(/\s+/g, "_")}`
+      ),
+      generatePayrollExcelAttachment(rows, {
+        producerName: currentProducerToView,
+      })
     );
   };
 
@@ -536,9 +718,11 @@ export function ProducerStatementPreview({
     for (let i = 0; i < targets.length; i += 1) {
       const targetName = targets[i];
       const rows = resolveRowsForName(targetName);
-      triggerCsvDownload(
-        `Payroll_Producer_Statement_${targetName.replace(/\s+/g, "_")}_${todayIso()}.csv`,
-        producerFacingPayrollRowsToCsv(rows)
+      triggerExcelDownload(
+        datedExcelFilename(
+          `Payroll_Producer_Statement_${targetName.replace(/\s+/g, "_")}`
+        ),
+        generatePayrollExcelAttachment(rows, { producerName: targetName })
       );
       if (i < targets.length - 1) {
         await new Promise<void>((resolve) => {
@@ -581,7 +765,7 @@ export function ProducerStatementPreview({
                 className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-brand-line/80 bg-brand-elevated px-3.5 text-[12px] font-semibold text-brand-ink shadow-sm transition hover:border-brand-line-strong hover:bg-brand-bg"
               >
                 <Download className="h-4 w-4 text-brand-ink-secondary" />
-                <span>Export Statement CSV</span>
+                <span>Export Statement</span>
               </button>
 
               <button
@@ -614,12 +798,16 @@ export function ProducerStatementPreview({
                 searchPlaceholder="Search producers…"
               />
 
-              <div className="flex items-center gap-2">
-                <label className="text-[12px] font-semibold text-brand-ink-secondary">
-                  Payroll Period:
-                </label>
-                <DateFilter value={selectedPeriod} onChange={onPeriodChange} />
-              </div>
+              {periodLabel ? (
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="text-[12px] font-semibold text-brand-ink-secondary">
+                    Payroll period
+                  </span>
+                  <span className="truncate text-[12px] font-medium text-brand-ink">
+                    {periodLabel}
+                  </span>
+                </div>
+              ) : null}
             </div>
           </div>
 
@@ -633,7 +821,7 @@ export function ProducerStatementPreview({
 
               <div className="flex flex-wrap gap-2">
                 {activeProducerSummaries.map(
-                  ({ name, mixCount, voiceoverCount, total, producerObj }) => {
+                  ({ name, mixCount, voiceoverCount, producerObj }) => {
                   const isSelected =
                     currentProducerToView.toUpperCase() === name.toUpperCase();
                   const dotColor = producerObj?.color || "#94a3b8";
@@ -657,8 +845,7 @@ export function ProducerStatementPreview({
                       />
                       <span className="font-semibold text-brand-ink">{name}</span>
                       <span className="rounded bg-black/5 px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-brand-ink-secondary">
-                        {formatMixAndVoSummary(mixCount, voiceoverCount)} ·{" "}
-                        {formatPrice(total)}
+                        {formatMixAndVoSummary(mixCount, voiceoverCount)}
                       </span>
                     </button>
                   );
@@ -705,20 +892,37 @@ export function ProducerStatementPreview({
 
       <div className="min-h-0 space-y-4">
         {embedded && sendLayout === "together" ? (
-          activeProducerSummaries.map(
+          <>
+            {activeProducerSummaries.length > 1 ? (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={toggleAllProducersCollapsed}
+                  className="inline-flex h-8 items-center rounded-xl border border-brand-line/60 bg-white px-3 text-[12px] font-semibold text-brand-ink-secondary shadow-sm transition hover:border-brand-line hover:bg-brand-bg hover:text-brand-ink"
+                >
+                  {allProducersExpanded ? "Collapse all" : "Expand all"}
+                </button>
+              </div>
+            ) : null}
+            {activeProducerSummaries.map(
             (
               {
                 name,
                 mixCount,
                 voiceoverCount,
-                total,
                 producerObj,
                 rows,
                 deferred,
               },
               index
             ) => {
-            const isCollapsed = collapsedProducers.has(name);
+            const isCollapsed = isProducerCollapsed(name);
+            void sentEpoch;
+            const sendChipStatus = producerStatementSendChipStatus(
+              user?.id,
+              name,
+              rows.map((row) => row.recId)
+            );
 
             return (
               <section
@@ -751,7 +955,7 @@ export function ProducerStatementPreview({
                       <p className="text-[12px] text-brand-ink-secondary">
                         {deferred
                           ? "Expand to load statement"
-                          : `${formatMixAndVoSummary(mixCount, voiceoverCount)} · ${formatPrice(total)}`}
+                          : formatMixAndVoSummary(mixCount, voiceoverCount)}
                       </p>
                     </div>
                   </div>
@@ -766,9 +970,13 @@ export function ProducerStatementPreview({
                 </button>
                 {!isCollapsed ? (
                   <div className="border-t border-brand-line/60 px-3 pb-3">
-                    <StatementPreviewTable rows={rows} />
+                    <StatementPreviewTable
+                      rows={rows}
+                      producerName={name}
+                    />
                     {onSendToProducer ? (
-                      <div className="mt-3 flex justify-end">
+                      <div className="mt-3 flex items-center justify-end gap-2">
+                        <StatementSendStatusChip status={sendChipStatus} />
                         <button
                           type="button"
                           onClick={() => onSendToProducer(name)}
@@ -791,7 +999,8 @@ export function ProducerStatementPreview({
               </section>
             );
           }
-          )
+          )}
+          </>
         ) : (
           <>
             <div className="dashboard-panel flex items-center justify-between gap-4 rounded-2xl border border-brand-line/70 bg-brand-surface/90 px-4 py-3">
@@ -810,15 +1019,28 @@ export function ProducerStatementPreview({
                       currentRows.filter((r) => !isVoiceoverStatementRow(r))
                         .length,
                       currentRows.filter(isVoiceoverStatementRow).length
-                    )}{" "}
-                    · {formatPrice(currentProducerTotal)}
+                    )}
                   </p>
                 </div>
               </div>
             </div>
-            <StatementPreviewTable rows={currentRows} />
+            <StatementPreviewTable
+              rows={currentRows}
+              producerName={currentProducerToView}
+            />
             {embedded && onSendToProducer && currentProducerToView ? (
-              <div className="flex justify-end">
+              <div className="flex items-center justify-end gap-2">
+                {/* sentEpoch: re-read localStorage after a successful send */}
+                <StatementSendStatusChip
+                  status={(() => {
+                    void sentEpoch;
+                    return producerStatementSendChipStatus(
+                      user?.id,
+                      currentProducerToView,
+                      currentRows.map((row) => row.recId)
+                    );
+                  })()}
+                />
                 <button
                   type="button"
                   onClick={() => onSendToProducer(currentProducerToView)}

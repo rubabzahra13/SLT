@@ -9,9 +9,11 @@ import {
   markMatchPoolLiveGap,
   matchPoolQueryKey,
   mergeIncomingOrderPreservingRecentLocalFields,
+  ordersActiveFormTotal,
   ordersBoardCountsQueryKey,
   ordersBoardQueryKey,
   ordersRangeFilterTotal,
+  ordersSourceMenuCounts,
   patchOrdersBoardRowOptimistic,
   readMatchCountsCache,
   readMatchPoolCache,
@@ -70,6 +72,31 @@ describe("ordersRangeFilterTotal", () => {
     assert.equal(ordersRangeFilterTotal(c, "need_to_be_scheduled,reassigned", opts), 0);
     assert.equal(ordersRangeFilterTotal(c, "assigned", opts), 17);
     assert.equal(ordersRangeFilterTotal(c, undefined, opts), 191);
+  });
+
+  it("treats formType=all as unscoped board totals", () => {
+    const c = makeCounts({
+      all: 250,
+      form: 200,
+      manual: 50,
+      form_by_form_type: { [cheer]: 180 },
+      manual_by_form_type: { [cheer]: 11 },
+      complete_data: 40,
+      missing_data: 210,
+      assigned: 30,
+      not_assigned: 220,
+    });
+    assert.equal(ordersActiveFormTotal(c, { formType: "all" }), 250);
+    assert.equal(ordersRangeFilterTotal(c, "assigned", { formType: "all" }), 30);
+    assert.equal(
+      ordersRangeFilterTotal(c, "waiting_for_data", { formType: "all" }),
+      210
+    );
+    assert.deepEqual(ordersSourceMenuCounts(c, { formType: "all" }), {
+      both: 250,
+      form: 200,
+      manual: 50,
+    });
   });
 
   it("returns null for combined chips on an older payload", () => {

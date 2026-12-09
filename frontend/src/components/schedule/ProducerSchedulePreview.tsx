@@ -14,17 +14,16 @@ import type { MTDRecord, Order, Producer } from "@/types";
 import { ProducerSelect } from "@/components/ui/ProducerSelect";
 import { Avatar } from "@/components/ui/Avatar";
 import { matchesProducerSearch } from "@/lib/producers";
-import { todayIso } from "@/lib/date-filters";
+import { datedExcelFilename, triggerExcelDownload } from "@/lib/csv-download";
 import {
   PRODUCER_SCHEDULE_COLUMNS,
   getProducerFacingScheduleRows,
-  producerFacingScheduleRowsToCsv,
-  triggerCsvDownload,
   type ProducerFacingScheduleRow,
   type ScheduleSendFormScope,
 } from "@/lib/export-csv";
 import { findProducerByAssignmentKey } from "@/lib/editor-assignment";
 import type { MTDSortBy } from "@/lib/mtd-filters";
+import { generateScheduleExcelAttachment } from "@/lib/producer-schedule-mail";
 import { sortScheduleSendProducerEntries } from "@/lib/schedule-send-sort";
 
 type ProducerSchedulePreviewProps = {
@@ -264,9 +263,13 @@ export function ProducerSchedulePreview({
 
   const handleDownloadCurrentProducer = () => {
     const rows = rowsByProducer.get(currentProducerToView) ?? [];
-    triggerCsvDownload(
-      `Schedule_Producer_Statement_${currentProducerToView.replace(/\s+/g, "_")}_${todayIso()}.csv`,
-      producerFacingScheduleRowsToCsv(rows)
+    triggerExcelDownload(
+      datedExcelFilename(
+        `Schedule_${currentProducerToView.replace(/\s+/g, "_")}`
+      ),
+      generateScheduleExcelAttachment(rows, {
+        producerName: currentProducerToView,
+      })
     );
   };
 
@@ -285,9 +288,9 @@ export function ProducerSchedulePreview({
     for (let i = 0; i < targets.length; i += 1) {
       const targetName = targets[i];
       const rows = rowsByProducer.get(targetName) ?? [];
-      triggerCsvDownload(
-        `Schedule_${targetName.replace(/\s+/g, "_")}_${todayIso()}.csv`,
-        producerFacingScheduleRowsToCsv(rows)
+      triggerExcelDownload(
+        datedExcelFilename(`Schedule_${targetName.replace(/\s+/g, "_")}`),
+        generateScheduleExcelAttachment(rows, { producerName: targetName })
       );
       if (i < targets.length - 1) {
         await new Promise<void>((resolve) => {

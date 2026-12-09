@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { MAX_GMAIL_ATTACHMENT_BASE64_CHARS } from "../gmail-attachments";
+import { XLSX_MIME } from "../excel-xlsx";
 import {
   pickStatementMailAttachment,
   shouldBuildStatementRowsEagerly,
@@ -58,21 +59,23 @@ describe("statement-scale", () => {
 
     const small = pickStatementMailAttachment({
       producerName: "Alex",
-      excelHtml: "x".repeat(100),
+      excelBytes: new Uint8Array([1, 2, 3, 4]),
       csvText: "csv",
       excelFilename: "a.xls",
       csvFilename: "a.csv",
       toBase64,
     });
-    assert.equal(small?.mime_type, "application/vnd.ms-excel");
+    assert.equal(small?.mime_type, XLSX_MIME);
+    assert.equal(small?.filename, "a.xlsx");
 
-    const excelOver = "e".repeat(MAX_GMAIL_ATTACHMENT_BASE64_CHARS);
+    // Base64 expands ~4/3 — this many raw bytes exceeds the attachment cap.
+    const excelOverBytes = new Uint8Array(MAX_GMAIL_ATTACHMENT_BASE64_CHARS);
     const csvOk = "c".repeat(1_000);
     const mid = pickStatementMailAttachment({
       producerName: "Alex",
-      excelHtml: excelOver,
+      excelBytes: excelOverBytes,
       csvText: csvOk,
-      excelFilename: "a.xls",
+      excelFilename: "a.xlsx",
       csvFilename: "a.csv",
       toBase64,
     });
@@ -81,9 +84,9 @@ describe("statement-scale", () => {
 
     const bothOver = pickStatementMailAttachment({
       producerName: "Alex",
-      excelHtml: excelOver,
-      csvText: excelOver,
-      excelFilename: "a.xls",
+      excelBytes: excelOverBytes,
+      csvText: "e".repeat(MAX_GMAIL_ATTACHMENT_BASE64_CHARS),
+      excelFilename: "a.xlsx",
       csvFilename: "a.csv",
       toBase64,
     });

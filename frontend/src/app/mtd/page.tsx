@@ -39,13 +39,22 @@ import {
   type MTDTableFilterState,
 } from "@/components/mtd/MTDTableFilters";
 import { MTDPageToolbar } from "@/components/mtd/MTDPageToolbar";
+import { MtdColumnsMenu } from "@/components/mtd/MtdColumnsMenu";
+import { ProducerGroupSection } from "@/components/payroll/ProducerGroupSection";
 import { useAppState } from "@/context/AppStateContext";
+import { useAuth } from "@/context/AuthContext";
 import { prefetchMtdBoard, useMtdBoard } from "@/hooks/useMtdBoard";
 import {
-  mtdActiveChipTotal,
   patchMtdBoardRecordInCaches,
   readCachedMtdBoardRow,
 } from "@/lib/mtd-board-cache";
+import {
+  applyMtdColumnPrefs,
+  DEFAULT_MTD_COLUMN_PREFS,
+  MTD_COLUMN_VISIBILITY_CHANGED_EVENT,
+  readMtdColumnPrefs,
+  type MtdColumnPrefs,
+} from "@/lib/mtd-column-visibility";
 import { formatPrice, titleCase } from "@/lib/data";
 import { displayMixLengthLabel } from "@/lib/mix-duration";
 import { parsePackage } from "@/lib/package";
@@ -102,7 +111,9 @@ import {
   formatRequestedEditorLabel,
   getDisplayAssignedProducer,
   mixWorkDaysForRecord,
+  producerAssignmentKey,
 } from "@/lib/editor-assignment";
+import { normalizeProducerKey } from "@/lib/producer-keys";
 import { resolveMtdTimestamp } from "@/lib/mtd-timestamp";
 import { overlayMergedFormForDisplay } from "@/lib/manual-form-merge";
 import { mergeCollectionStateFromOrder } from "@/lib/order-staging";
@@ -114,6 +125,7 @@ import {
   matchesMTDSearch,
   resolveMTDFormMeta,
   sortMTDRecordsBySortKey,
+  sortMTDRecordsByViewOrder,
 } from "@/lib/mtd-filters";
 import {
   cycleEightCsItem,
@@ -134,6 +146,7 @@ import type {
   MTDRecordStatus,
   Order,
   OrderFormType,
+  OrderFormTypeFilter,
   PriceCompliance,
 } from "@/types";
 import {
@@ -144,11 +157,19 @@ import {
 } from "@/types";
 import clsx from "clsx";
 
-const DEFAULT_FORM: OrderFormType = "school-all-star-cheer";
+const DEFAULT_FORM: OrderFormTypeFilter = "all";
 const DEFAULT_CHEER_SUBTYPE: CheerFormSubtype = "all-star-cheer";
 const DEFAULT_DANCE_SUBTYPE: DanceFormSubtypeFilter = "pom";
 
-const VALID_MTD_FORMS: OrderFormType[] = [
+const VALID_MTD_FORMS: OrderFormTypeFilter[] = [
+  "all",
+  "school-all-star-cheer",
+  "school-all-star-dance",
+  "marching-band",
+  "sports-entertainment",
+  "school-anthem",
+];
+const CONCRETE_MTD_FORMS: OrderFormType[] = [
   "school-all-star-cheer",
   "school-all-star-dance",
   "marching-band",
@@ -171,7 +192,7 @@ const VALID_MTD_DANCE: DanceFormSubtypeFilter[] = [
 
 /** Read on first paint so sidebar return hits the warm board cache key. */
 function readStoredMtdFilters(): {
-  form: OrderFormType;
+  form: OrderFormTypeFilter;
   cheerSubtype: CheerFormSubtypeFilter;
   danceSubtype: DanceFormSubtypeFilter;
 } {
@@ -182,7 +203,9 @@ function readStoredMtdFilters(): {
       danceSubtype: DEFAULT_DANCE_SUBTYPE,
     };
   }
-  const savedForm = sessionStorage.getItem("slt_mtd_form") as OrderFormType | null;
+  const savedForm = sessionStorage.getItem(
+    "slt_mtd_form"
+  ) as OrderFormTypeFilter | null;
   const savedCheer = sessionStorage.getItem(
     "slt_mtd_cheer_subtype"
   ) as CheerFormSubtypeFilter | null;
@@ -244,27 +267,43 @@ function MTDPageContent() {
     ensureLiveMtdLoaded,
   } = useAppState();
 
+  const { user } = useAuth();
+
   // Board paints from /mtd/board only. Full live-MTD hydrate waits until Assign
   // (needs all open mixes for capacity) — not on every MTD visit.
-  const [formState, setFormState] = useState<OrderFormType>(() =>
-    typeof window !== "undefined" ? readStoredMtdFilters().form : DEFAULT_FORM
-  );
+  // Form filter UI removed — always show all forms on MTD.
+  const [formState, setFormState] =
+    useState<OrderFormTypeFilter>(DEFAULT_FORM);
   const [cheerSubtypeState, setCheerSubtypeState] =
-    useState<CheerFormSubtypeFilter>(() =>
-      typeof window !== "undefined"
-        ? readStoredMtdFilters().cheerSubtype
-        : DEFAULT_CHEER_SUBTYPE
-    );
+    useState<CheerFormSubtypeFilter>(DEFAULT_CHEER_SUBTYPE);
   const [danceSubtypeState, setDanceSubtypeState] =
-    useState<DanceFormSubtypeFilter>(() =>
-      typeof window !== "undefined"
-        ? readStoredMtdFilters().danceSubtype
-        : DEFAULT_DANCE_SUBTYPE
-    );
+    useState<DanceFormSubtypeFilter>(DEFAULT_DANCE_SUBTYPE);
+
+  const [columnPrefs, setColumnPrefs] = useState<MtdColumnPrefs>(() =>
+    typeof window !== "undefined"
+      ? readMtdColumnPrefs(user?.id)
+      : {
+          hidden: [...DEFAULT_MTD_COLUMN_PREFS.hidden],
+          order: [...DEFAULT_MTD_COLUMN_PREFS.order],
+        }
+  );
+
+  useEffect(() => {
+    setColumnPrefs(readMtdColumnPrefs(user?.id));
+    const onChange = () => {
+      setColumnPrefs(readMtdColumnPrefs(user?.id));
+    };
+    window.addEventListener(MTD_COLUMN_VISIBILITY_CHANGED_EVENT, onChange);
+    window.addEventListener("storage", onChange);
+    return () => {
+      window.removeEventListener(MTD_COLUMN_VISIBILITY_CHANGED_EVENT, onChange);
+      window.removeEventListener("storage", onChange);
+    };
+  }, [user?.id]);
 
   const [form, setForm] = [
     formState,
-    (next: OrderFormType) => {
+    (next: OrderFormTypeFilter) => {
       setFormState(next);
       if (typeof window !== "undefined") sessionStorage.setItem("slt_mtd_form", next);
     },
@@ -312,11 +351,16 @@ function MTDPageContent() {
   const [tableFilters, setTableFilters] = useState<MTDTableFilterState>(
     DEFAULT_MTD_TABLE_FILTERS
   );
+  const [boardProducerFilter, setBoardProducerFilter] = useState("all");
+  const [collapsedProducerGroups, setCollapsedProducerGroups] = useState(
+    () => new Set<string>()
+  );
   const [csvExportOpen, setCsvExportOpen] = useState(false);
   const [csvExportBusy, setCsvExportBusy] = useState(false);
 
   useEffect(() => {
     if (assignedParam) {
+      setBoardProducerFilter(assignedParam);
       setTableFilters((prev) => ({ ...prev, assignedProducer: assignedParam }));
     } else if (scheduleParam) {
       setTableFilters((prev) => ({ ...prev, scheduleFilter: scheduleParam as any }));
@@ -347,17 +391,20 @@ function MTDPageContent() {
   );
 
   // scope=board excludes in_payroll (live wrongly kept Completed rows on MTD).
+  // Always all forms — Form filter UI removed from MTD toolbar.
   const mtdBoardQuery = useMemo(
     () => ({
       scope: "board" as const,
-      formType: form,
-      cheerFormSubtype:
-        form === "school-all-star-cheer" ? cheerSubtype : undefined,
+      formType: "all" as const,
       search: searchQuery.trim() || undefined,
+      assignedProducer:
+        boardProducerFilter && boardProducerFilter !== "all"
+          ? boardProducerFilter
+          : undefined,
       createdAfter: createdAtBounds.createdAfter,
       createdBefore: createdAtBounds.createdBefore,
     }),
-    [form, cheerSubtype, searchQuery, createdAtBounds]
+    [searchQuery, boardProducerFilter, createdAtBounds]
   );
   const {
     records: pagedMtdRecords,
@@ -365,7 +412,6 @@ function MTDPageContent() {
     nextPageToken: mtdNextPageToken,
     loading: mtdBoardLoading,
     loadingMore: mtdBoardLoadingMore,
-    countsReady: mtdCountsReady,
     loadMore: loadMoreMtd,
     reload: reloadMtdBoard,
     setRecords: setPagedMtdRecords,
@@ -429,8 +475,13 @@ function MTDPageContent() {
 
   // Land on a subtype that actually has rows (same as Orders) so warm key matches paint.
   const switchForm = useCallback(
-    (next: OrderFormType) => {
+    (next: OrderFormTypeFilter) => {
       setForm(next);
+      if (next === "all") {
+        setCheerSubtype(DEFAULT_CHEER_SUBTYPE);
+        setDanceSubtype(DEFAULT_DANCE_SUBTYPE);
+        return;
+      }
       if (next === "school-all-star-cheer") {
         const byCheer = mtdBoardCounts.by_cheer_form_subtype || {};
         const nextCheer =
@@ -458,7 +509,7 @@ function MTDPageContent() {
   /** Form/Cheer pointerdown warm — same pattern as Orders warmBoardQuery. */
   const warmBoardQuery = useCallback(
     (patch: {
-      formType?: OrderFormType;
+      formType?: OrderFormTypeFilter;
       cheerFormSubtype?: string;
     }) => {
       const nextForm = patch.formType ?? form;
@@ -535,15 +586,16 @@ function MTDPageContent() {
         );
       if (!order?.formType) return;
       const alreadyVisible =
-        order.formType === form &&
-        (form !== "school-all-star-cheer" ||
-          cheerSubtype === "all" ||
-          !order.cheerFormSubtype ||
-          order.cheerFormSubtype === cheerSubtype) &&
-        (form !== "school-all-star-dance" ||
-          danceSubtype === "all" ||
-          !order.danceFormSubtype ||
-          order.danceFormSubtype === danceSubtype);
+        form === "all" ||
+        (order.formType === form &&
+          (form !== "school-all-star-cheer" ||
+            cheerSubtype === "all" ||
+            !order.cheerFormSubtype ||
+            order.cheerFormSubtype === cheerSubtype) &&
+          (form !== "school-all-star-dance" ||
+            danceSubtype === "all" ||
+            !order.danceFormSubtype ||
+            order.danceFormSubtype === danceSubtype));
       if (alreadyVisible) return;
       switchForm(order.formType);
       if (
@@ -958,33 +1010,34 @@ function MTDPageContent() {
     [completeRecord, updateMTD, updateOrder, setPagedMtdRecords]
   );
 
-  const tableFiltered = useMemo(
-    () =>
-      filterMTDRecords(mtdBoardRecords, {
-        packageTier: tableFilters.packageTier,
-        timeLimit: tableFilters.timeLimit,
-        split: tableFilters.split,
-        assignedProducer: tableFilters.assignedProducer,
-        requestedProducer: tableFilters.requestedProducer,
-        dateFilter: tableFilters.dateFilter,
-        scheduleFilter: tableFilters.scheduleFilter,
-        infoFilter: tableFilters.infoFilter ?? "all",
-        form,
-        cheerSubtype,
-        danceSubtype,
-        orderById,
-        producers,
-      }),
-    [
-      mtdBoardRecords,
-      tableFilters,
-      form,
-      cheerSubtype,
-      danceSubtype,
+  const tableFiltered = useMemo(() => {
+    // Prefer toolbar producer dropdown (Payroll pattern).
+    const producerFromToolbar =
+      boardProducerFilter && boardProducerFilter !== "all"
+        ? boardProducerFilter
+        : tableFilters.assignedProducer;
+    return filterMTDRecords(mtdBoardRecords, {
+      packageTier: tableFilters.packageTier,
+      timeLimit: tableFilters.timeLimit,
+      split: tableFilters.split,
+      assignedProducer: producerFromToolbar,
+      requestedProducer: tableFilters.requestedProducer,
+      dateFilter: tableFilters.dateFilter,
+      scheduleFilter: tableFilters.scheduleFilter,
+      infoFilter: tableFilters.infoFilter ?? "all",
+      form: "all",
+      cheerSubtype: "all",
+      danceSubtype: "all",
       orderById,
       producers,
-    ]
-  );
+    });
+  }, [
+    mtdBoardRecords,
+    tableFilters,
+    boardProducerFilter,
+    orderById,
+    producers,
+  ]);
 
   const filtered = useMemo(() => {
     // Instant local filter while typing (searchInput). Server searchQuery
@@ -994,58 +1047,117 @@ function MTDPageContent() {
     return tableFiltered.filter((rec) => matchesMTDSearch(rec, q));
   }, [tableFiltered, searchInput]);
 
-  const displayedRecords = useMemo(
-    () =>
-      sortMTDRecordsBySortKey(
-        filtered,
-        tableFilters.sortBy ?? "newest",
-        producers,
-        orderById
-      ),
-    [filtered, tableFilters.sortBy, producers, orderById]
-  );
+  const displayedRecords = useMemo(() => {
+    const sorted = sortMTDRecordsBySortKey(
+      filtered,
+      tableFilters.sortBy ?? "newest",
+      producers,
+      orderById
+    );
+    return sortMTDRecordsByViewOrder(sorted, "by_producer", producers);
+  }, [filtered, tableFilters.sortBy, producers, orderById]);
+
+  /** Payroll-style producer cards for the MTD board. */
+  const mtdProducerGroups = useMemo(() => {
+    type Group = {
+      key: string;
+      name: string;
+      producer?: (typeof producers)[number];
+      rows: MTDRecord[];
+    };
+    const groups: Group[] = [];
+    const indexByKey = new Map<string, number>();
+
+    for (const rec of displayedRecords) {
+      const raw = (rec.assignedProducer || "").trim();
+      const producer = raw
+        ? findProducerByAssignmentKey(raw, producers)
+        : undefined;
+      const key = !raw
+        ? "__unassigned__"
+        : producer
+          ? producerAssignmentKey(producer)
+          : normalizeProducerKey(raw);
+      const name = producer?.name?.trim() || raw || "Unassigned";
+      let idx = indexByKey.get(key);
+      if (idx === undefined) {
+        idx = groups.length;
+        indexByKey.set(key, idx);
+        groups.push({ key, name, producer, rows: [] });
+      }
+      groups[idx].rows.push(rec);
+    }
+
+    // A-Z / Z-A = producer card order. Unassigned stays last.
+    const sortBy = tableFilters.sortBy ?? "newest";
+    if (sortBy !== "name_az" && sortBy !== "name_za") return groups;
+
+    const assigned = groups.filter((g) => g.key !== "__unassigned__");
+    const unassigned = groups.filter((g) => g.key === "__unassigned__");
+    assigned.sort((a, b) => {
+      const cmp = a.name.localeCompare(b.name, undefined, {
+        sensitivity: "base",
+      });
+      return sortBy === "name_az" ? cmp : -cmp;
+    });
+    return [...assigned, ...unassigned];
+  }, [displayedRecords, producers, tableFilters.sortBy]);
+
+  const toggleProducerGroupCollapsed = useCallback((key: string) => {
+    setCollapsedProducerGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const allProducerGroupsCollapsed =
+    mtdProducerGroups.length > 0 &&
+    mtdProducerGroups.every((group) =>
+      collapsedProducerGroups.has(group.key)
+    );
+
+  const toggleAllProducerGroupsCollapsed = useCallback(() => {
+    setCollapsedProducerGroups((prev) => {
+      const allCollapsed =
+        mtdProducerGroups.length > 0 &&
+        mtdProducerGroups.every((group) => prev.has(group.key));
+      if (allCollapsed) return new Set<string>();
+      return new Set(mtdProducerGroups.map((group) => group.key));
+    });
+  }, [mtdProducerGroups]);
 
   const csvExportFilters = useMemo(() => {
     const lines: { label: string; value: string }[] = [];
-    const formLabel =
-      ORDER_FORM_TABS.find((tab) => tab.id === form)?.label ?? form;
-    lines.push({ label: "Form", value: formLabel });
+    lines.push({ label: "Form", value: "All forms" });
 
-    if (form === "school-all-star-cheer") {
-      const subtypeLabel =
-        cheerSubtype === "all"
-          ? "All"
-          : CHEER_FORM_SUBTABS.find((tab) => tab.id === cheerSubtype)?.label ??
-            cheerSubtype;
-      lines.push({ label: "Subtype", value: subtypeLabel });
-    } else if (form === "school-all-star-dance") {
-      const subtypeLabel =
-        danceSubtype === "all"
-          ? "All"
-          : DANCE_FORM_SUBTABS.find((tab) => tab.id === danceSubtype)?.label ??
-            danceSubtype;
-      lines.push({ label: "Subtype", value: subtypeLabel });
-    }
+    const producerLabel =
+      boardProducerFilter && boardProducerFilter !== "all"
+        ? boardProducerFilter
+        : "All producers";
+    lines.push({ label: "Producer", value: producerLabel });
 
-    const timestampLabel = getDateFilterLabel(tableFilters.dateFilter);
-    const timestampBounds = getDateFilterBoundsLabel(tableFilters.dateFilter);
-    lines.push({
-      label: "Timestamp",
-      value: timestampBounds
-        ? `${timestampLabel} (${timestampBounds})`
-        : timestampLabel,
-    });
-
-    const search = searchQuery.trim();
+    const search = searchInput.trim() || searchQuery.trim();
     if (search) {
       lines.push({ label: "Search", value: search });
     }
 
+    const timestampLabel = getDateFilterLabel(tableFilters.dateFilter);
+    const timestampBounds = getDateFilterBoundsLabel(tableFilters.dateFilter);
+    if (tableFilters.dateFilter.type !== "all") {
+      lines.push({
+        label: "Timestamp",
+        value: timestampBounds
+          ? `${timestampLabel} (${timestampBounds})`
+          : timestampLabel,
+      });
+    }
+
     return lines;
   }, [
-    form,
-    cheerSubtype,
-    danceSubtype,
+    boardProducerFilter,
+    searchInput,
     searchQuery,
     tableFilters.dateFilter,
   ]);
@@ -1061,11 +1173,20 @@ function MTDPageContent() {
   }, [mtdBoardQuery]);
 
   // Form / subtype menu: server chip totals only (sticky via useMtdBoard).
-  const formCounts = useMemo(
-    () =>
-      (mtdBoardCounts.by_form_type || {}) as Record<OrderFormType, number>,
-    [mtdBoardCounts.by_form_type]
-  );
+  const formCounts = useMemo(() => {
+    const byForm = (mtdBoardCounts.by_form_type || {}) as Record<
+      OrderFormType,
+      number
+    >;
+    // Sum form-agnostic chips — counts.all is scoped to the active form query.
+    const allTotal = CONCRETE_MTD_FORMS.reduce(
+      (sum, id) => sum + (byForm[id] ?? 0),
+      0
+    );
+    return { ...byForm, all: allTotal } as Partial<
+      Record<OrderFormTypeFilter, number>
+    >;
+  }, [mtdBoardCounts.by_form_type]);
 
   const cheerSubtypeCounts = useMemo(
     () =>
@@ -1089,6 +1210,7 @@ function MTDPageContent() {
     tableFilters.packageTier,
     tableFilters.timeLimit,
     tableFilters.split,
+    boardProducerFilter,
     tableFilters.assignedProducer,
     tableFilters.requestedProducer,
     tableFilters.scheduleFilter,
@@ -1105,13 +1227,18 @@ function MTDPageContent() {
 
     const showCheerVoiceover = false; // Removed from MTD per spec (Voiceover is strictly Payroll internal)
     const showDanceVoiceover = false; // Removed from MTD per spec (Voiceover is strictly Payroll internal)
+    // Mixed All-forms board: show columns that apply to any form in the mix.
     const showMusicAffiliate =
-      form === "school-all-star-cheer" || form === "school-all-star-dance";
-    const showCouponCode = formSupportsCouponCode(form);
-    const showRequestedProducer = formHasRequestedProducer(
-      form,
-      cheerSubtype === "all" ? undefined : cheerSubtype
-    );
+      form === "all" ||
+      form === "school-all-star-cheer" ||
+      form === "school-all-star-dance";
+    const showCouponCode = form === "all" || formSupportsCouponCode(form);
+    const showRequestedProducer =
+      form === "all" ||
+      formHasRequestedProducer(
+        form,
+        cheerSubtype === "all" ? undefined : cheerSubtype
+      );
     const programHeader = getProgramColumnHeader(
       form,
       cheerSubtype === "all" ? undefined : cheerSubtype,
@@ -1959,6 +2086,21 @@ function MTDPageContent() {
   ]
 );
 
+  const visibleColumns = useMemo(
+    () => applyMtdColumnPrefs(columns, columnPrefs),
+    [columns, columnPrefs]
+  );
+
+  const emptyMessage =
+    tableFilters.dateFilter.type !== "all"
+      ? `No MTD rows with Timestamp in ${getDateFilterLabel(tableFilters.dateFilter)}${
+          getDateFilterBoundsLabel(tableFilters.dateFilter)
+            ? ` (${getDateFilterBoundsLabel(tableFilters.dateFilter)})`
+            : ""
+        }.`
+      : "No MTD entries match this filter.";
+  const tableResetKey = `${form}-${cheerSubtype}-${danceSubtype}-${tableFilterKey}`;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <ReturnNavBanner />
@@ -1973,7 +2115,7 @@ function MTDPageContent() {
         exportAction={{
           label: "CSV",
           title:
-            "Export current MTD filters to CSV (server query: search, form, range)",
+            "Export current MTD filters to CSV (producer, search)",
           onClick: () => setCsvExportOpen(true),
         }}
         search={{
@@ -1987,68 +2129,9 @@ function MTDPageContent() {
         }}
         toolbar={
           <MTDPageToolbar
-            form={form}
-            cheerSubtype={cheerSubtype}
-            danceSubtype={danceSubtype}
-            onFormChange={switchForm}
-            onCheerSubtypeChange={setCheerSubtype}
-            onDanceSubtypeChange={setDanceSubtype}
-            onFormMenuIntent={() => {
-              const byForm = mtdBoardCounts.by_form_type || {};
-              const peer = (
-                [
-                  "school-all-star-cheer",
-                  "school-all-star-dance",
-                  "school-anthem",
-                  "marching-band",
-                  "sports-entertainment",
-                ] as OrderFormType[]
-              )
-                .filter((id) => id !== form)
-                .sort((a, b) => (byForm[b] ?? 0) - (byForm[a] ?? 0))[0];
-              if (!peer || (byForm[peer] ?? 0) <= 0) return;
-              if (peer === "school-all-star-cheer") {
-                const byCheer = mtdBoardCounts.by_cheer_form_subtype || {};
-                const nextCheer =
-                  CHEER_FORM_SUBTABS.find((t) => (byCheer[t.id] ?? 0) > 0)
-                    ?.id ?? DEFAULT_CHEER_SUBTYPE;
-                warmBoardQuery({
-                  formType: peer,
-                  cheerFormSubtype: nextCheer,
-                });
-                return;
-              }
-              warmBoardQuery({
-                formType: peer,
-                cheerFormSubtype: "",
-              });
-            }}
-            onFormOptionIntent={(next) => {
-              if (next === "school-all-star-cheer") {
-                const byCheer = mtdBoardCounts.by_cheer_form_subtype || {};
-                const nextCheer =
-                  CHEER_FORM_SUBTABS.find((t) => (byCheer[t.id] ?? 0) > 0)
-                    ?.id ?? DEFAULT_CHEER_SUBTYPE;
-                warmBoardQuery({
-                  formType: next,
-                  cheerFormSubtype: nextCheer,
-                });
-                return;
-              }
-              warmBoardQuery({
-                formType: next,
-                cheerFormSubtype: "",
-              });
-            }}
-            onCheerOptionIntent={(next) =>
-              warmBoardQuery({
-                formType: "school-all-star-cheer",
-                cheerFormSubtype: next,
-              })
-            }
-            formCounts={formCounts}
-            cheerCounts={cheerSubtypeCounts}
-            danceCounts={danceSubtypeCounts}
+            hideFormFilters
+            boardProducerFilter={boardProducerFilter}
+            onBoardProducerFilterChange={setBoardProducerFilter}
             records={mtdBoardRecords}
             producers={producers}
             orderById={orderById}
@@ -2062,56 +2145,109 @@ function MTDPageContent() {
                 sortBy: prev.sortBy ?? "newest",
               }))
             }
-            onPricingClick={openPricingReference}
+            afterSort={
+              <MtdColumnsMenu
+                grouped
+                userId={user?.id}
+                prefs={columnPrefs}
+                onPrefsChange={setColumnPrefs}
+              />
+            }
+            toolbarActions={
+              mtdProducerGroups.length > 1 ? (
+                <button
+                  type="button"
+                  onClick={toggleAllProducerGroupsCollapsed}
+                  className="inline-flex h-8 items-center rounded-xl border border-brand-line/60 bg-white px-3 text-[12px] font-semibold text-brand-ink-secondary shadow-sm transition hover:border-brand-line hover:bg-brand-bg hover:text-brand-ink"
+                >
+                  {allProducerGroupsCollapsed
+                    ? "Expand all producers"
+                    : "Collapse all producers"}
+                </button>
+              ) : null
+            }
           />
         }
       />
 
       <div className="min-h-0 flex-1 overflow-auto px-2 pb-6 pt-5 lg:px-3">
-        <div className="dashboard-panel dashboard-panel-framed overflow-hidden">
-          <DataTable
-            key={`${form}-${cheerSubtype}-${danceSubtype}-${tableFilterKey}`}
-            columns={columns}
-            data={displayedRecords}
-            rowKey={(rec) => rec.id}
-            emptyMessage={
-              tableFilters.dateFilter.type !== "all"
-                ? `No MTD rows with Timestamp in ${getDateFilterLabel(tableFilters.dateFilter)}${
-                    getDateFilterBoundsLabel(tableFilters.dateFilter)
-                      ? ` (${getDateFilterBoundsLabel(tableFilters.dateFilter)})`
-                      : ""
-                  }.`
-                : "No MTD entries match this filter."
-            }
-            loading={mtdBoardLoading && displayedRecords.length === 0}
-            pageSize={15}
-            totalCount={
-              // Date filter scopes the board; badge counts stay unscoped.
-              tableFilters.dateFilter.type !== "all" || searchInput.trim()
-                ? undefined
-                : mtdCountsReady
-                  ? mtdActiveChipTotal(mtdBoardCounts, {
-                      formType: form,
-                      cheerFormSubtype:
-                        form === "school-all-star-cheer"
-                          ? cheerSubtype
-                          : undefined,
-                      danceFormSubtype:
-                        form === "school-all-star-dance"
-                          ? danceSubtype
-                          : undefined,
-                    })
-                  : undefined
-            }
-            hasMore={Boolean(mtdNextPageToken)}
-            onLoadMore={loadMoreMtd}
-            loadingMore={mtdBoardLoadingMore}
-            resetKey={`${form}-${cheerSubtype}-${danceSubtype}-${tableFilterKey}`}
-            embedded
-            showScrollIndicator={true}
-            highlightRowKey={highlightId}
-            onClearHighlight={clearHighlight}
-          />
+        <div className="min-h-0 space-y-4">
+          {mtdBoardLoading && displayedRecords.length === 0 ? (
+            <div className="dashboard-panel dashboard-panel-framed overflow-hidden">
+              <DataTable
+                columns={visibleColumns}
+                data={[]}
+                rowKey={(rec) => rec.id}
+                emptyMessage={emptyMessage}
+                loading
+                pageSize={15}
+                embedded
+                showScrollIndicator={false}
+              />
+            </div>
+          ) : mtdProducerGroups.length === 0 ? (
+            <div className="dashboard-panel dashboard-panel-framed overflow-hidden">
+              <DataTable
+                columns={visibleColumns}
+                data={[]}
+                rowKey={(rec) => rec.id}
+                emptyMessage={emptyMessage}
+                pageSize={15}
+                embedded
+                showScrollIndicator={false}
+              />
+            </div>
+          ) : (
+            mtdProducerGroups.map((group, index) => {
+              const mixLabel = `${group.rows.length} mix${
+                group.rows.length === 1 ? "" : "es"
+              }`;
+              return (
+                <ProducerGroupSection
+                  key={group.key}
+                  index={index}
+                  name={group.name}
+                  producer={group.producer}
+                  initials={
+                    group.key === "__unassigned__"
+                      ? "?"
+                      : group.producer?.initials || group.key
+                  }
+                  summary={mixLabel}
+                  collapsed={collapsedProducerGroups.has(group.key)}
+                  onToggle={() => toggleProducerGroupCollapsed(group.key)}
+                >
+                  <div className="dashboard-panel dashboard-panel-framed overflow-hidden rounded-2xl">
+                    <DataTable
+                      key={`mtd-${group.key}`}
+                      columns={visibleColumns}
+                      data={group.rows}
+                      rowKey={(rec) => rec.id}
+                      emptyMessage={emptyMessage}
+                      pageSize={15}
+                      resetKey={`mtd-${group.key}-${tableResetKey}`}
+                      embedded
+                      showScrollIndicator={false}
+                      highlightRowKey={highlightId}
+                      onClearHighlight={clearHighlight}
+                    />
+                  </div>
+                </ProducerGroupSection>
+              );
+            })
+          )}
+          {Boolean(mtdNextPageToken) ? (
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                onClick={() => void loadMoreMtd()}
+                disabled={mtdBoardLoadingMore}
+                className="inline-flex h-9 items-center rounded-xl border border-brand-line/60 bg-white px-4 text-[12px] font-semibold text-brand-ink shadow-sm transition hover:border-brand-line hover:bg-brand-bg disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {mtdBoardLoadingMore ? "Loading…" : "Load more"}
+              </button>
+            </div>
+          ) : null}
         </div>
       </div>
 

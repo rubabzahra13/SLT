@@ -797,14 +797,21 @@ export function InlineDateInput({
         zIndex={menuZIndex}
         dataRevision={calendarRevision}
         isDateDisabled={isDateBlocked}
-        dayTitle={(iso, disabled) =>
-          dayTitle?.(iso) ??
-          (iso < todayIso
-            ? "Past day"
-            : !disabled && todayIso === iso
-              ? "Today"
-              : undefined)
-        }
+        dayTitle={(iso, disabled) => {
+          const custom = dayTitle?.(iso);
+          if (custom) return custom;
+          if (!disabled && iso === todayIso) return "Today";
+          if (!disabled) return undefined;
+          if (isDayBlocked(iso)) return "Unavailable on this day";
+          if (iso > todayIso) return "Date is in the future";
+          if (minIso && iso < minIso) {
+            return `Must be on or after ${formatDisplayDate(minIso)}`;
+          }
+          if (maxIso && iso > maxIso) {
+            return `Must be on or before ${formatDisplayDate(maxIso)}`;
+          }
+          return "Unavailable on this day";
+        }}
         dayTone={(iso) => dayTone?.(iso)}
         footer={
           <>

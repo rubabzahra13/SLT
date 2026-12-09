@@ -128,10 +128,12 @@ export function resolveMTDFormMeta(
 export function matchesFormFilter(
   rec: MTDRecord,
   orderById: Map<string, Order>,
-  form: OrderFormType,
+  form: OrderFormType | "all",
   cheerSubtype: CheerFormSubtypeFilter,
   danceSubtype: DanceFormSubtypeFilter
 ): boolean {
+  // All forms: every form + subtype (server already returned the unscoped page).
+  if (form === "all") return true;
   const meta = resolveMTDFormMeta(rec, orderById);
   if (meta.formType !== form) return false;
 
@@ -800,7 +802,7 @@ export function filterMTDRecords(
     dateFilter?: DateFilterValue;
     scheduleFilter?: MixScheduleFilter;
     infoFilter?: InfoFilter;
-    form?: OrderFormType;
+    form?: OrderFormType | "all";
     cheerSubtype?: CheerFormSubtypeFilter;
     danceSubtype?: DanceFormSubtypeFilter;
     orderById?: Map<string, Order>;

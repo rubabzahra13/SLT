@@ -16,10 +16,26 @@ from app.api.auth import get_current_user, get_stream_user
 from app.api.orders import OrderListResponse, _apply_orders_scope, _serialize_order
 from app.core.database import SessionLocal, get_db
 from app.lib.created_at_bounds import apply_created_at_bounds
+from app.lib.csv_export import (
+    CSV_UTF8_BOM,
+    csv_content_disposition,
+    csv_datetime,
+    csv_export_filename,
+    csv_form_type,
+    csv_money,
+    csv_status,
+    csv_text,
+    csv_yes_no,
+)
 from app.lib.pagination import (
     page_token_query,
     paginate_keyset_by_created,
     paginate_query,
+)
+from app.lib.producer_assignment import (
+    canonical_producer_assignment_key,
+    normalize_producer_key,
+    resolve_producer_by_assignment_key,
 )
 from app.models.order import Order
 from app.models.user import User
@@ -290,6 +306,7 @@ def _board_base_query(
     exclude_flagged: bool,
     created_after: str | None = None,
     created_before: str | None = None,
+    assigned_producer: str | None = None,
 ):
     query = db.query(Order)
     query = _apply_orders_scope(query, "active")
@@ -351,6 +368,31 @@ def _board_base_query(
             )
         )
 
+    raw_assigned = (assigned_producer or "").strip()
+    if raw_assigned and raw_assigned.lower() not in ("all", "all producers"):
+        if raw_assigned.lower() in ("unassigned",):
+            query = query.filter(_not_assigned_expr())
+        else:
+            producer = resolve_producer_by_assignment_key(db, raw_assigned)
+            if producer is not None:
+                key_norm = normalize_producer_key(
+                    canonical_producer_assignment_key(producer)
+                )
+                name_norm = normalize_producer_key(producer.name)
+                initials_norm = normalize_producer_key(producer.initials)
+                clauses = [Order.assigned_producer_id == producer.id]
+                for candidate in (key_norm, name_norm, initials_norm):
+                    if candidate:
+                        clauses.append(
+                            func.upper(Order.assigned_producer) == candidate
+                        )
+                query = query.filter(or_(*clauses))
+            else:
+                query = query.filter(
+                    func.upper(Order.assigned_producer)
+                    == normalize_producer_key(raw_assigned)
+                )
+
     # Comma-separated tokens AND together so Complete/Missing can combine with
     # Assigned/Not assigned/Reassign. Exclusive pairs are enforced by the UI.
     tokens = [
@@ -402,6 +444,7 @@ def get_orders_board(
     exclude_flagged: bool = True,
     created_after: str | None = None,
     created_before: str | None = None,
+    assigned_producer: str | None = None,
     page_size: int | None = Query(None, ge=1, le=500),
     page_token: str | None = Depends(page_token_query),
     db: Session = Depends(get_db),
@@ -417,6 +460,7 @@ def get_orders_board(
         source=source,
         search=search,
         range_filter=range_filter,
+        assigned_producer=assigned_producer,
         exclude_flagged=exclude_flagged,
         created_after=created_after,
         created_before=created_before,
@@ -1017,20 +1061,20 @@ def _get_orders_counts_db(
 _EXPORT_ROW_CAP = 5000
 _EXPORT_PAGE_SIZE = 250
 _EXPORT_CSV_HEADERS = [
-    "id",
-    "created_at",
-    "form_type",
-    "school_gym_name",
-    "team_name",
-    "coach_name",
-    "contact_name",
-    "package",
-    "music_affiliate",
-    "assigned_producer",
-    "status",
-    "is_manual_entry",
-    "needs_attention",
-    "price",
+    "ID",
+    "Timestamp",
+    "Form",
+    "Program",
+    "Team",
+    "Coach",
+    "Contact",
+    "Package",
+    "Music Affiliate",
+    "Assigned Producer",
+    "Status",
+    "Manual Entry",
+    "Needs Attention",
+    "Package Price",
 ]
 
 
@@ -1047,6 +1091,7 @@ def export_orders_csv(
     exclude_flagged: bool = True,
     created_after: str | None = None,
     created_before: str | None = None,
+    assigned_producer: str | None = None,
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
@@ -1062,14 +1107,17 @@ def export_orders_csv(
         exclude_flagged=exclude_flagged,
         created_after=created_after,
         created_before=created_before,
+        assigned_producer=assigned_producer,
     )
     query = _apply_sort(query, sort_by)
+    filename = csv_export_filename("Orders_Export")
 
     def iter_csv_chunks():
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow(_EXPORT_CSV_HEADERS)
-        yield buf.getvalue()
+        # BOM only on the first chunk — Excel-friendly UTF-8, one pass.
+        yield CSV_UTF8_BOM + buf.getvalue()
 
         fetched = 0
         while fetched < _EXPORT_ROW_CAP:
@@ -1082,20 +1130,20 @@ def export_orders_csv(
             for o in rows:
                 writer.writerow(
                     [
-                        str(o.id),
-                        o.created_at.isoformat() if o.created_at else "",
-                        o.form_type or "",
-                        o.school_gym_name or "",
-                        o.team_name or "",
-                        o.coach_name or "",
-                        o.contact_name or "",
-                        o.package or "",
-                        o.music_affiliate or "",
-                        o.assigned_producer or "",
-                        o.status or "",
-                        "yes" if o.is_manual_entry else "no",
-                        "yes" if o.needs_attention else "no",
-                        str(o.price or 0),
+                        csv_text(o.id),
+                        csv_datetime(o.created_at),
+                        csv_form_type(o.form_type),
+                        csv_text(o.school_gym_name),
+                        csv_text(o.team_name),
+                        csv_text(o.coach_name),
+                        csv_text(o.contact_name),
+                        csv_text(o.package),
+                        csv_text(o.music_affiliate),
+                        csv_text(o.assigned_producer),
+                        csv_status(o.status),
+                        csv_yes_no(o.is_manual_entry),
+                        csv_yes_no(o.needs_attention),
+                        csv_money(o.price),
                     ]
                 )
             yield buf.getvalue()
@@ -1108,9 +1156,9 @@ def export_orders_csv(
 
     return StreamingResponse(
         iter_csv_chunks(),
-        media_type="text/csv",
+        media_type="text/csv; charset=utf-8",
         headers={
-            "Content-Disposition": 'attachment; filename="orders_export.csv"'
+            "Content-Disposition": csv_content_disposition(filename),
         },
     )
 

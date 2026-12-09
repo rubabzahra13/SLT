@@ -52,7 +52,7 @@ import type {
   CheerFormSubtypeFilter,
   DanceFormSubtypeFilter,
   Order,
-  OrderFormType,
+  OrderFormTypeFilter,
 } from "@/types";
 
 function orderHasScheduleAssignment(order: Order): boolean {
@@ -105,7 +105,7 @@ function mergeScheduleBookings<T extends { assignedProducer?: string | null; mix
   return [...primary, ...extras];
 }
 
-const DEFAULT_FORM: OrderFormType = "school-all-star-cheer";
+const DEFAULT_FORM: OrderFormTypeFilter = "all";
 
 type SchedulePageTab = "view" | "send";
 
@@ -176,7 +176,7 @@ function SchedulePageContent() {
     }
   }, [viewParam]);
 
-  const [form, setForm] = useState<OrderFormType>(DEFAULT_FORM);
+  const [form, setForm] = useState<OrderFormTypeFilter>(DEFAULT_FORM);
   const [cheerSubtype, setCheerSubtype] = useState<CheerFormSubtypeFilter>(
     DEFAULT_CHEER_SUBTYPE
   );
@@ -184,8 +184,13 @@ function SchedulePageContent() {
     DEFAULT_DANCE_SUBTYPE
   );
   const [statusFilter, setStatusFilter] = useState<ScheduleStatusFilter>("all");
-  const switchForm = useCallback((next: OrderFormType) => {
+  const switchForm = useCallback((next: OrderFormTypeFilter) => {
     setForm(next);
+    if (next === "all") {
+      setCheerSubtype(DEFAULT_CHEER_SUBTYPE);
+      setDanceSubtype(DEFAULT_DANCE_SUBTYPE);
+      return;
+    }
     if (next !== "school-all-star-cheer") {
       setCheerSubtype(DEFAULT_CHEER_SUBTYPE);
     }

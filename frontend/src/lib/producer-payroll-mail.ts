@@ -1,6 +1,11 @@
 import { formatDisplayDate } from "@/lib/dates";
 import { todayIso } from "@/lib/date-filters";
 import {
+  buildXlsx,
+  bytesToBase64,
+  type ExcelColumnDef,
+} from "@/lib/excel-xlsx";
+import {
   producerStatementColumnsForRows,
   type ProducerFacingPayrollRow,
 } from "@/lib/export-csv";
@@ -38,11 +43,108 @@ function htmlMultiline(value: string): string {
 
 function cellValue(row: ProducerFacingPayrollRow, key: string): string {
   const value = row[key as keyof ProducerFacingPayrollRow];
-  return String(value ?? "-");
+  const text = String(value ?? "").trim();
+  if (!text || text === "-" || text === "None") return "";
+  return text;
+}
+
+const MONEY_KEYS = new Set<string>([
+  "voiceoverAddon",
+  "rushFee",
+  "voiceoverPayout",
+  "rushPayout",
+  "miscellaneousAdjustment",
+  "danceExtraSongsPayout",
+  "danceExtraSongTimePayout",
+  "totalPayout",
+]);
+
+export type PayrollAttachmentColumn = ExcelColumnDef & {
+  key: keyof ProducerFacingPayrollRow | string;
+};
+
+/** Shared model for in-app View + emailed .xlsx — keep these identical. */
+export type PayrollAttachmentPresentation = {
+  title: string;
+  subtitle: string;
+  metaLine: string;
+  columns: PayrollAttachmentColumn[];
+  /** Display-ready cell values keyed like statement rows. */
+  rows: Record<string, string>[];
+  sourceRows: ProducerFacingPayrollRow[];
+};
+
+function payrollExcelColumns(
+  rows: ProducerFacingPayrollRow[]
+): PayrollAttachmentColumn[] {
+  return producerStatementColumnsForRows(rows).map((column) => ({
+    key: column.key,
+    label: column.label,
+    money: MONEY_KEYS.has(column.key),
+    widthChars:
+      column.key === "programName"
+        ? 28
+        : column.key === "completedDate"
+          ? 14
+          : column.key === "category"
+            ? 20
+            : column.key === "package"
+              ? 16
+              : column.key === "timeLimit"
+                ? 12
+                : MONEY_KEYS.has(column.key)
+                  ? 16
+                  : Math.max(14, Math.min(26, column.label.length + 3)),
+  }));
+}
+
+function formatAttachmentTotal(rows: ProducerFacingPayrollRow[]): string {
+  const total = rows.reduce(
+    (sum, row) => sum + (Number(row.rawTotalPayout) || 0),
+    0
+  );
+  if (total === Math.floor(total)) {
+    return `$${total.toLocaleString("en-US")}`;
+  }
+  return `$${total.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+/**
+ * Single source of truth for producer statement attachment layout.
+ * In-app View and emailed SpreadsheetML both render from this.
+ */
+export function buildPayrollAttachmentPresentation(
+  rows: ProducerFacingPayrollRow[],
+  options?: { producerName?: string; periodLabel?: string }
+): PayrollAttachmentPresentation {
+  const producerName = options?.producerName?.trim() || "";
+  const periodLabel = options?.periodLabel?.trim() || "";
+  const columns = payrollExcelColumns(rows);
+  const displayRows = rows.map((row) => {
+    const out: Record<string, string> = {};
+    for (const column of columns) {
+      out[column.key] = cellValue(row, column.key);
+    }
+    return out;
+  });
+
+  return {
+    title: "Sounds Like That",
+    subtitle: ["Payroll Statement", producerName, periodLabel]
+      .filter(Boolean)
+      .join(" · "),
+    metaLine: `${rows.length} line item${rows.length === 1 ? "" : "s"} · Total ${formatAttachmentTotal(rows)}`,
+    columns,
+    rows: displayRows,
+    sourceRows: rows,
+  };
 }
 
 export function payrollAttachmentFilename(producerName: string): string {
-  return `Payroll_Statement_${producerName.replace(/\s+/g, "_")}_${todayIso()}.xls`;
+  return `Payroll_Statement_${producerName.replace(/\s+/g, "_")}_${todayIso()}.xlsx`;
 }
 
 export function buildPayrollMailDraft(
@@ -214,57 +316,22 @@ export function renderPayrollMailHtml(
 }
 
 export function generatePayrollExcelAttachment(
-  rows: ProducerFacingPayrollRow[]
-): string {
-  // Same columns as on-screen statement + Download CSV.
-  const columns = producerStatementColumnsForRows(rows);
-  const headerCells = columns
-    .map((column) => `<th>${escapeHtml(column.label)}</th>`)
-    .join("");
-
-  const bodyRows = rows
-    .map((row) => {
-      const cells = columns
-        .map(
-          (column) =>
-            `<td>${escapeHtml(cellValue(row, column.key))}</td>`
-        )
-        .join("");
-      return `<tr>${cells}</tr>`;
-    })
-    .join("");
-
-  return `<html xmlns:o="urn:schemas-microsoft-com:office:office"
-xmlns:x="urn:schemas-microsoft-com:office:excel"
-xmlns="http://www.w3.org/TR/REC-html40">
-<head>
-<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
-<!--[if gte mso 9]><xml>
-<x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet>
-<x:Name>Payroll</x:Name>
-<x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions>
-</x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook>
-</xml><![endif]-->
-<style>
-table { border-collapse: collapse; }
-th, td { border: 1px solid #cccccc; padding: 6px 8px; font-size: 11pt; white-space: nowrap; }
-th { background: #eef7fb; font-weight: bold; }
-</style>
-</head>
-<body>
-<table>
-<thead><tr>${headerCells}</tr></thead>
-<tbody>${bodyRows}</tbody>
-</table>
-</body>
-</html>`;
+  rows: ProducerFacingPayrollRow[],
+  options?: { producerName?: string; periodLabel?: string }
+): Uint8Array {
+  const presentation = buildPayrollAttachmentPresentation(rows, options);
+  return buildXlsx({
+    sheetName: "Payroll",
+    title: presentation.title,
+    subtitle: presentation.subtitle,
+    metaLine: presentation.metaLine,
+    columns: presentation.columns,
+    rows: presentation.rows,
+  });
 }
 
 export function stringToBase64(value: string): string {
-  const bytes = new TextEncoder().encode(value);
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary);
+  return bytesToBase64(new TextEncoder().encode(value));
 }
+
+export { bytesToBase64 };

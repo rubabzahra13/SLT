@@ -13,15 +13,15 @@ import {
 import type {
   CheerFormSubtypeFilter,
   DanceFormSubtypeFilter,
-  OrderFormType,
+  OrderFormTypeFilter,
   Producer,
 } from "@/types";
 
 type SchedulePageToolbarProps = {
-  form: OrderFormType;
+  form: OrderFormTypeFilter;
   cheerSubtype: CheerFormSubtypeFilter;
   danceSubtype: DanceFormSubtypeFilter;
-  formCounts: Record<OrderFormType, number>;
+  formCounts: Partial<Record<OrderFormTypeFilter, number>>;
   cheerCounts: Record<CheerFormSubtypeFilter, number>;
   danceCounts: Record<DanceFormSubtypeFilter, number>;
   view: ScheduleViewRange;
@@ -31,7 +31,7 @@ type SchedulePageToolbarProps = {
   producers?: Producer[];
   selectedEditor?: string;
   onEditorChange?: (editor: string) => void;
-  onFormChange: (form: OrderFormType) => void;
+  onFormChange: (form: OrderFormTypeFilter) => void;
   onCheerSubtypeChange: (subtype: CheerFormSubtypeFilter) => void;
   onDanceSubtypeChange: (subtype: DanceFormSubtypeFilter) => void;
   onViewChange: (value: ScheduleViewRange) => void;
@@ -94,6 +94,7 @@ export function SchedulePageToolbar({
           <OrderFormFilters
             grouped
             portalMenus
+            includeAllOption
             form={form}
             cheerSubtype={cheerSubtype}
             danceSubtype={danceSubtype}

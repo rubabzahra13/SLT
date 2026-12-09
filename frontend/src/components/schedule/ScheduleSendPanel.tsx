@@ -11,13 +11,12 @@ import {
 } from "@/components/schedule/ScheduleSendMailModal";
 import { useAuth } from "@/context/AuthContext";
 import { useAppEmailTemplates } from "@/context/AppStateContext";
-import { todayIso } from "@/lib/date-filters";
 import { ApiClientError } from "@/lib/api/client";
 import { getGmailStatus, sendGmailEmail } from "@/lib/api/gmail";
+import { datedExcelFilename, triggerExcelDownload } from "@/lib/csv-download";
 import {
   getProducerFacingScheduleRows,
   producerFacingScheduleRowsToCsv,
-  triggerCsvDownload,
 } from "@/lib/export-csv";
 import {
   buildScheduleMailDraft,
@@ -278,10 +277,11 @@ export function ScheduleSendPanel({
         for (let i = 0; i < targets.length; i += 1) {
           const targetName = targets[i];
           const rows = rowsByProducer.get(targetName) ?? [];
-          const csv = producerFacingScheduleRowsToCsv(rows);
-          triggerCsvDownload(
-            `Schedule_${targetName.replace(/\s+/g, "_")}_${todayIso()}.csv`,
-            csv
+          triggerExcelDownload(
+            datedExcelFilename(`Schedule_${targetName.replace(/\s+/g, "_")}`),
+            generateScheduleExcelAttachment(rows, {
+              producerName: targetName,
+            })
           );
           if (i < targets.length - 1) {
             await new Promise<void>((resolve) => {
@@ -317,12 +317,16 @@ export function ScheduleSendPanel({
         categoryLabel,
         emailTemplates.producer_schedule
       );
-      const excelHtml = generateScheduleExcelAttachment(rows);
+      const excelBytes = generateScheduleExcelAttachment(rows, {
+        producerName,
+      });
       const csvText = producerFacingScheduleRowsToCsv(rows);
-      const csvFilename = draft.attachmentFilename.replace(/\.xls$/i, ".csv");
+      const csvFilename = draft.attachmentFilename
+        .replace(/\.xlsx$/i, ".csv")
+        .replace(/\.xls$/i, ".csv");
       const attachment = pickStatementMailAttachment({
         producerName,
-        excelHtml,
+        excelBytes,
         csvText,
         excelFilename: draft.attachmentFilename,
         csvFilename,
@@ -331,13 +335,13 @@ export function ScheduleSendPanel({
 
       const bodyNote =
         attachment === null
-          ? `\n\n(Attachment omitted — schedule too large for email. A CSV download was started in your browser.)\n`
+          ? `\n\n(Attachment omitted — schedule too large for email. A spreadsheet download was started in your browser.)\n`
           : attachment.mime_type === "text/csv"
             ? `\n\n(Full schedule attached as CSV — Excel exceeded the email size limit.)\n`
             : "";
 
       if (attachment === null) {
-        triggerCsvDownload(csvFilename, csvText);
+        triggerExcelDownload(draft.attachmentFilename, excelBytes);
       }
 
       await sendGmailEmail(

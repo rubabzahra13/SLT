@@ -569,7 +569,8 @@ function VoiceoverEntryModal({
     return names.map((name) => ({ value: name, label: titleCase(name) }));
   }, [allOrders, mtdRecords, programName, cacheTick]);
 
-  function switchForm(next: OrderFormType) {
+  function switchForm(next: OrderFormType | "all") {
+    if (next === "all") return;
     setForm(next);
     if (next !== "school-all-star-cheer") setCheerSubtype("all-star-cheer");
     if (next !== "school-all-star-dance") setDanceSubtype("pom");

@@ -1,11 +1,21 @@
-/** Send Statements is fixed to the current 2-week pay window (egress). */
-export type PayPeriodRange = "2weeks";
+import { doDateRangesOverlap, formatCompactDateRange } from "@/lib/dates";
 
-/** API lookback days for VO add-ons — keep Send fetches period-scoped (egress). */
-export function payPeriodSinceDays(range: PayPeriodRange = "2weeks"): number {
-  void range;
-  return 14;
-}
+/** Confirmed Send Statements window (set by period modal). */
+export type SendPeriodMode = "two_weeks" | "year";
+
+export type StatementDateRange = {
+  start: string;
+  end: string;
+};
+
+export type SendPeriodSelection = {
+  mode: SendPeriodMode;
+  /** Year: one range. Two weeks: two ranges (union; gap excluded). */
+  ranges: StatementDateRange[];
+};
+
+/** @deprecated Prefer SendPeriodSelection — kept for any leftover imports. */
+export type PayPeriodRange = "all" | SendPeriodMode;
 
 export type DateFilterValue = {
   type:
@@ -84,6 +94,77 @@ function formatDisplayDate(iso: string): string {
     month: "short",
     year: "numeric",
   });
+}
+
+function toIsoLocal(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+/** Jan 1 of current year → today (inclusive). */
+export function calendarYearToDateRanges(now = new Date()): StatementDateRange[] {
+  const start = toIsoLocal(new Date(now.getFullYear(), 0, 1));
+  const end = toIsoLocal(now);
+  return [{ start, end }];
+}
+
+export function normalizeStatementPeriods(
+  periods?: StatementDateRange | StatementDateRange[] | null
+): StatementDateRange[] {
+  if (!periods) return [];
+  const list = Array.isArray(periods) ? periods : [periods];
+  return list
+    .map((p) => ({
+      start: (p.start || "").slice(0, 10),
+      end: (p.end || "").slice(0, 10),
+    }))
+    .filter((p) => p.start || p.end);
+}
+
+/** True when record range overlaps any period; empty periods = unbounded. */
+export function overlapsAnyStatementPeriod(
+  recStart: string,
+  recEnd: string,
+  periods?: StatementDateRange | StatementDateRange[] | null
+): boolean {
+  const active = normalizeStatementPeriods(periods);
+  if (active.length === 0) return true;
+  return active.some((period) =>
+    doDateRangesOverlap({ start: recStart, end: recEnd }, period)
+  );
+}
+
+/** VO API lookback from earliest range start → today (cap 366). */
+export function sendPeriodSinceDays(
+  selection: SendPeriodSelection | null | undefined
+): number {
+  if (!selection?.ranges?.length) return 14;
+  const starts = selection.ranges
+    .map((r) => parseIsoDate(r.start))
+    .filter((d): d is Date => Boolean(d));
+  if (starts.length === 0) return 14;
+  const earliest = starts.reduce((a, b) => (a < b ? a : b));
+  const now = startOfDay(new Date());
+  const diffMs = now.getTime() - startOfDay(earliest).getTime();
+  const days = Math.floor(diffMs / 86400000) + 1;
+  return Math.max(1, Math.min(366, days));
+}
+
+/** @deprecated Use sendPeriodSinceDays */
+export function payPeriodSinceDays(
+  range: PayPeriodRange | SendPeriodSelection | null = "all"
+): number {
+  if (!range || range === "all") return 366;
+  if (typeof range === "object" && "ranges" in range) {
+    return sendPeriodSinceDays(range);
+  }
+  if (range === "year") return sendPeriodSinceDays({
+    mode: "year",
+    ranges: calendarYearToDateRanges(),
+  });
+  return 14;
 }
 
 /**
@@ -187,15 +268,62 @@ export function calculateDateBounds(
 }
 
 export function payPeriodRangeToDateFilter(
-  range: PayPeriodRange = "2weeks"
+  range: PayPeriodRange = "all"
 ): DateFilterValue {
-  void range;
-  return { type: "last2Weeks", value: null };
+  if (range === "year") {
+    const [r] = calendarYearToDateRanges();
+    return { type: "custom", value: { start: r.start, end: r.end } };
+  }
+  return { type: "all", value: null };
 }
 
-export function payPeriodRangeLabel(range: PayPeriodRange = "2weeks"): string {
-  void range;
-  return "Last 2 weeks";
+export function sendPeriodLabel(
+  selection: SendPeriodSelection | null | undefined
+): string {
+  if (!selection?.ranges?.length) return "Select period";
+  if (selection.mode === "year") {
+    const r = selection.ranges[0];
+    return formatCompactDateRange(r.start, r.end);
+  }
+  return selection.ranges
+    .map((r, i) => `Week ${i + 1} ${formatCompactDateRange(r.start, r.end)}`)
+    .join(" · ");
+}
+
+/** Per-week lines for Send results header (two-week mode). */
+export function sendPeriodWeekLines(
+  selection: SendPeriodSelection | null | undefined
+): { label: string; range: string }[] {
+  if (!selection?.ranges?.length) return [];
+  if (selection.mode === "year") {
+    const r = selection.ranges[0];
+    return [{ label: "Year to date", range: formatCompactDateRange(r.start, r.end) }];
+  }
+  return selection.ranges.map((r, i) => ({
+    label: `Week ${i + 1}`,
+    range: formatCompactDateRange(r.start, r.end),
+  }));
+}
+
+export function sendPeriodModeLabel(
+  selection: SendPeriodSelection | null | undefined
+): string {
+  if (!selection) return "Selected period";
+  return selection.mode === "year" ? "1 year" : "2 weeks";
+}
+
+/** @deprecated Use sendPeriodLabel */
+export function payPeriodRangeLabel(
+  range: PayPeriodRange | SendPeriodSelection | null = "all"
+): string {
+  if (!range || range === "all") return "All unpaid";
+  if (typeof range === "object" && "ranges" in range) {
+    return sendPeriodLabel(range);
+  }
+  if (range === "year") {
+    return sendPeriodLabel({ mode: "year", ranges: calendarYearToDateRanges() });
+  }
+  return "2 weeks";
 }
 
 /** Human range for chip tooltips / empty-state copy (Timestamp window). */
@@ -254,11 +382,7 @@ export function isDateInBounds(iso: string, bounds: DateBounds): boolean {
 }
 
 export function todayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+  return toIsoLocal(new Date());
 }
 
 export function monthKey(date: Date): string {

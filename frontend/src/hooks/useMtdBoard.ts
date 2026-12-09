@@ -821,6 +821,8 @@ export function useMtdBoard(
               };
               if (
                 q.formType &&
+                q.formType !== "all" &&
+                q.formType !== "All" &&
                 row.formType &&
                 q.formType !== row.formType
               ) {

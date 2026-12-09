@@ -2,16 +2,19 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Check, Trash2 } from "lucide-react";
+import { Archive, Check, Send, Trash2 } from "lucide-react";
 import { PayrollRushFeeControls } from "@/components/payroll/PayrollRushFeeControls";
 import { DeleteForeverConfirmModal } from "@/components/payroll/DeleteForeverConfirmModal";
 import { MarkPaidConfirmModal } from "@/components/payroll/MarkPaidConfirmModal";
+import { ProducerVoiceoversModal } from "@/components/payroll/ProducerVoiceoversModal";
+import { SendStatementsPeriodModal } from "@/components/payroll/SendStatementsPeriodModal";
 import {
   PayoutCalculationButton,
   PayoutCalculationModal,
 } from "@/components/payroll/PayoutCalculationModal";
 import { MiscAdjustmentModal } from "@/components/payroll/MiscAdjustmentModal";
 import { ProducerGroupSection } from "@/components/payroll/ProducerGroupSection";
+import { PayrollColumnsMenu } from "@/components/payroll/PayrollColumnsMenu";
 import { VoiceoversPanel } from "@/components/payroll/VoiceoversPanel";
 import type { CreatePayrollAddonPayload } from "@/lib/api/payroll-addons";
 import {
@@ -37,6 +40,14 @@ import { Tabs } from "@/components/ui/Tabs";
 import { magentoPackageBoardLabel } from "@/components/mtd/PackageTypeField";
 import clsx from "clsx";
 import { useAppState } from "@/context/AppStateContext";
+import { useAuth } from "@/context/AuthContext";
+import {
+  applyPayrollColumnPrefs,
+  DEFAULT_PAYROLL_COLUMN_PREFS,
+  PAYROLL_COLUMN_VISIBILITY_CHANGED_EVENT,
+  readPayrollColumnPrefs,
+  type PayrollColumnPrefs,
+} from "@/lib/payroll-column-visibility";
 import {
   prefetchMtdBoard,
   prefetchMtdBoardCounts,
@@ -53,21 +64,17 @@ import {
 import {
   formatDisplayDate,
   formatDisplayDateTime,
-  toCanonicalIsoDate,
   toIsoDateString,
 } from "@/lib/dates";
 import {
-  calculateDateBounds,
-  payPeriodRangeToDateFilter,
-  payPeriodSinceDays,
-  todayIso,
-  type PayPeriodRange,
+  sendPeriodSinceDays,
+  type SendPeriodSelection,
 } from "@/lib/date-filters";
 import {
-  generatePayrollCsv,
   getProducerFacingPayrollRows,
+  isVoiceoverStatementRow,
   resolveProducerStatementMixLength,
-  triggerCsvDownload,
+  type ProducerFacingPayrollRow,
 } from "@/lib/export-csv";
 import { formatPrice, titleCase } from "@/lib/data";
 import {
@@ -254,7 +261,34 @@ export default function PayrollPage() {
     ensureAddonsForMtdIdsLoaded,
     ensureVoiceoverAddonsLoaded,
     isViewOnly,
+    addAlert,
   } = useAppState();
+  const { user } = useAuth();
+
+  const [columnPrefs, setColumnPrefs] = useState<PayrollColumnPrefs>(() =>
+    typeof window !== "undefined"
+      ? readPayrollColumnPrefs(user?.id)
+      : {
+          hidden: [...DEFAULT_PAYROLL_COLUMN_PREFS.hidden],
+          order: [...DEFAULT_PAYROLL_COLUMN_PREFS.order],
+        }
+  );
+
+  useEffect(() => {
+    setColumnPrefs(readPayrollColumnPrefs(user?.id));
+    const onChange = () => {
+      setColumnPrefs(readPayrollColumnPrefs(user?.id));
+    };
+    window.addEventListener(PAYROLL_COLUMN_VISIBILITY_CHANGED_EVENT, onChange);
+    window.addEventListener("storage", onChange);
+    return () => {
+      window.removeEventListener(
+        PAYROLL_COLUMN_VISIBILITY_CHANGED_EVENT,
+        onChange
+      );
+      window.removeEventListener("storage", onChange);
+    };
+  }, [user?.id]);
 
   const [pageTab, setPageTab] = useState<PayrollPageTab>("view");
   const [rushOverlay, setRushOverlay] = useState<Record<string, RushFeeOverlay>>({});
@@ -273,6 +307,14 @@ export default function PayrollPage() {
   >(null);
   const [deletingForever, setDeletingForever] = useState(false);
   const [markPaidRecord, setMarkPaidRecord] = useState<MTDRecord | null>(null);
+  const [markPaidGroup, setMarkPaidGroup] = useState<{
+    name: string;
+    rows: MTDRecord[];
+  } | null>(null);
+  const [voiceoversModal, setVoiceoversModal] = useState<{
+    name: string;
+    rows: ProducerFacingPayrollRow[];
+  } | null>(null);
   const [miscAdjustmentRecord, setMiscAdjustmentRecord] =
     useState<MTDRecord | null>(null);
   const [payoutViewRecord, setPayoutViewRecord] = useState<MTDRecord | null>(
@@ -312,7 +354,10 @@ export default function PayrollPage() {
     typeof window !== "undefined" ? readStoredPayrollFilters().search : ""
   );
 
-  const sendPayPeriod: PayPeriodRange = "2weeks";
+  const [sendPeriodModalOpen, setSendPeriodModalOpen] = useState(false);
+  const [sendPeriod, setSendPeriod] = useState<SendPeriodSelection | null>(
+    null
+  );
   const [sendSortBy, setSendSortBy] = useState<MTDSortBy>("newest");
   /** Board-only: one producer across every category (Form/Cheer menus removed). */
   const [boardProducerFilter, setBoardProducerFilter] = useState("all");
@@ -443,16 +488,29 @@ export default function PayrollPage() {
     });
   }, [pageTab, payrollBoardRecords, ensureAddonsForMtdIdsLoaded]);
 
-  // Voiceovers: only when VO / Send needs them, and only the selected window
-  // (default 14d). Widen to 366d only when Send period is 1 Year.
+  // Voiceovers: Payroll board needs recent VOs for cards; Send loads only after
+  // period confirm with sinceDays sized to the earliest range start.
   useEffect(() => {
-    if (pageTab !== "voiceovers" && pageTab !== "send") return;
-    const sinceDays =
-      pageTab === "send" ? payPeriodSinceDays(sendPayPeriod) : 14;
-    void ensureVoiceoverAddonsLoaded({ sinceDays }).catch(() => {
-      /* keep empty */
-    });
-  }, [pageTab, sendPayPeriod, ensureVoiceoverAddonsLoaded]);
+    if (pageTab === "voiceovers") {
+      void ensureVoiceoverAddonsLoaded({ sinceDays: 14 }).catch(() => {
+        /* keep empty */
+      });
+      return;
+    }
+    if (pageTab === "view") {
+      void ensureVoiceoverAddonsLoaded({ sinceDays: 60 }).catch(() => {
+        /* keep empty */
+      });
+      return;
+    }
+    if (pageTab === "send" && sendPeriod) {
+      void ensureVoiceoverAddonsLoaded({
+        sinceDays: sendPeriodSinceDays(sendPeriod),
+      }).catch(() => {
+        /* keep empty */
+      });
+    }
+  }, [pageTab, sendPeriod, ensureVoiceoverAddonsLoaded]);
 
   // Payroll tab badge only — Archive never shows / fetches scope counts.
   useEffect(() => {
@@ -568,25 +626,32 @@ export default function PayrollPage() {
   const sourceRecords =
     pageTab === "archive" ? sortedArchivedPayrollRecords : payrollRecords;
 
-  const markPaid = useCallback(
-    (rec: MTDRecord) => {
-      if (isViewOnly) return;
+  const markPaidMany = useCallback(
+    (recs: MTDRecord[], toastLabel?: string) => {
+      if (isViewOnly || recs.length === 0) return;
       const paidPatch = patchMarkPayrollPaid();
-      const paidRow: MTDRecord = { ...rec, ...paidPatch };
-      const meta = resolveMTDFormMeta(
-        rec,
-        new Map(allOrders.map((order) => [order.id, order]))
-      );
-      // Paint Archive / hide Payroll in THIS render — before hook queryKey swap.
-      setOptimisticArchiveRow(paidRow);
+      const orderMap = new Map(allOrders.map((order) => [order.id, order]));
+      const paidRows = recs.map((rec) => ({ ...rec, ...paidPatch }));
+
+      // Hide from Payroll immediately; seed Archive for when that tab opens.
+      setOptimisticArchiveRow(paidRows[0] ?? null);
       setOptimisticPaidIds((prev) => {
         const next = new Set(prev);
-        next.add(rec.id);
-        if (rec.uuid) next.add(rec.uuid);
+        for (const rec of recs) {
+          next.add(rec.id);
+          if (rec.uuid) next.add(rec.uuid);
+        }
         return next;
       });
-      {
-        const archiveKey = mtdBoardQueryKey({
+
+      // Group archive cache writes by form key so multi-form bulk stays correct.
+      const byArchiveKey = new Map<
+        string,
+        { key: ReturnType<typeof mtdBoardQueryKey>; rows: MTDRecord[] }
+      >();
+      for (const paidRow of paidRows) {
+        const meta = resolveMTDFormMeta(paidRow, orderMap);
+        const key = mtdBoardQueryKey({
           scope: "archive",
           formType: meta.formType,
           cheerFormSubtype:
@@ -594,33 +659,63 @@ export default function PayrollPage() {
               ? meta.cheerFormSubtype || undefined
               : undefined,
         });
-        const prevArchive = readMtdBoardCache(archiveKey)?.entry;
-        const rest = (prevArchive?.records ?? []).filter(
-          (r) => r.id !== paidRow.id && r.uuid !== paidRow.id
+        const bucket = byArchiveKey.get(key) ?? { key, rows: [] };
+        bucket.rows.push(paidRow);
+        byArchiveKey.set(key, bucket);
+      }
+      for (const { key, rows } of byArchiveKey.values()) {
+        const prevArchive = readMtdBoardCache(key)?.entry;
+        const paidIds = new Set(
+          rows.flatMap((r) => [r.id, r.uuid].filter(Boolean) as string[])
         );
-        writeMtdBoardCache(archiveKey, {
-          records: [paidRow, ...rest],
+        const rest = (prevArchive?.records ?? []).filter(
+          (r) => !paidIds.has(r.id) && !(r.uuid && paidIds.has(r.uuid))
+        );
+        writeMtdBoardCache(key, {
+          records: [...rows, ...rest],
           nextPageToken: prevArchive?.nextPageToken ?? null,
         });
       }
-      // Optimistic like Orders leave: cache layer shifts counts once;
-      // badges re-read cache (do not local +/- — that double-counted).
-      // Pass board row as seed — Payroll is board-first; AppState mtdRecords
-      // may be empty, and without seed updateMTD skips the paidAt PATCH.
-      void updateMTD(rec.id, paidPatch, rec);
+
+      for (const rec of recs) {
+        // Pass board row as seed — Payroll is board-first; AppState mtdRecords
+        // may be empty, and without seed updateMTD skips the paidAt PATCH.
+        void updateMTD(rec.id, paidPatch, rec);
+      }
       syncPayrollBadgeFromCache();
-      setFormState(meta.formType);
-      if (meta.formType === "school-all-star-cheer" && meta.cheerFormSubtype) {
-        setCheerSubtypeState(meta.cheerFormSubtype as CheerFormSubtypeFilter);
-      }
-      if (meta.formType === "school-all-star-dance" && meta.danceFormSubtype) {
-        setDanceSubtypeState(meta.danceFormSubtype as DanceFormSubtypeFilter);
-      }
-      setHighlightId(rec.id);
-      setPageTab("archive");
+
+      const producerLabel = toastLabel?.trim() || "";
+      const mixNoun = recs.length === 1 ? "mix" : "mixes";
+      const countLabel =
+        recs.length === 1
+          ? "1 mix"
+          : `all ${recs.length} mixes`;
+      const singleName =
+        titleCase(recs[0]?.programName || "").trim() ||
+        titleCase(recs[0]?.contactName || "").trim() ||
+        "Mix";
+      addAlert({
+        tone: "success",
+        title:
+          recs.length === 1 ? "Marked as paid" : "All marked as paid",
+        message: producerLabel
+          ? `${producerLabel}: ${countLabel} marked as paid and moved to Archive.`
+          : recs.length === 1
+            ? `${singleName} was marked as paid and moved to Archive.`
+            : `${recs.length} ${mixNoun} marked as paid and moved to Archive.`,
+      });
+      // Stay on Payroll — toast only (no Archive tab jump).
       setMarkPaidRecord(null);
+      setMarkPaidGroup(null);
     },
-    [isViewOnly, updateMTD, allOrders, syncPayrollBadgeFromCache]
+    [isViewOnly, updateMTD, allOrders, syncPayrollBadgeFromCache, addAlert]
+  );
+
+  const markPaid = useCallback(
+    (rec: MTDRecord) => {
+      markPaidMany([rec]);
+    },
+    [markPaidMany]
   );
 
   const clearHighlight = useCallback(() => {
@@ -671,7 +766,8 @@ export default function PayrollPage() {
   }, [focusParam, payrollBoardRecords, orderById]);
 
   const switchForm = useCallback(
-    (next: OrderFormType) => {
+    (next: OrderFormType | "all") => {
+      if (next === "all") return;
       setForm(next);
       if (next === "school-all-star-cheer") {
         const byCheer = chipCounts.by_cheer_form_subtype || {};
@@ -884,7 +980,7 @@ export default function PayrollPage() {
     if (changed) setArchiveSelectedIds(next);
   }, [pageTab, filtered, archiveSelectedIds]);
 
-  /** Send-style producer cards — only board layout for Payroll / Archive. */
+  /** Send-style producer cards — mixes + VO-only producers (same payout lines as Send). */
   const payrollProducerGroups = useMemo(() => {
     if (!boardTabActive) return [];
 
@@ -894,9 +990,35 @@ export default function PayrollPage() {
       producer?: (typeof producers)[number];
       rows: MTDRecord[];
       total: number;
+      mixCount: number;
+      voiceoverCount: number;
+      voiceoverRows: ProducerFacingPayrollRow[];
     };
     const groups: Group[] = [];
     const indexByKey = new Map<string, number>();
+
+    const ensureGroup = (
+      key: string,
+      name: string,
+      producer?: (typeof producers)[number]
+    ): Group => {
+      let idx = indexByKey.get(key);
+      if (idx === undefined) {
+        idx = groups.length;
+        indexByKey.set(key, idx);
+        groups.push({
+          key,
+          name,
+          producer,
+          rows: [],
+          total: 0,
+          mixCount: 0,
+          voiceoverCount: 0,
+          voiceoverRows: [],
+        });
+      }
+      return groups[idx];
+    };
 
     for (const rec of filtered) {
       const raw = (rec.assignedProducer || "").trim();
@@ -909,19 +1031,35 @@ export default function PayrollPage() {
           ? producerAssignmentKey(producer)
           : normalizeProducerKey(raw);
       const name = producer?.name?.trim() || raw || "Unassigned";
-      let idx = indexByKey.get(key);
-      if (idx === undefined) {
-        idx = groups.length;
-        indexByKey.set(key, idx);
-        groups.push({ key, name, producer, rows: [], total: 0 });
+      ensureGroup(key, name, producer).rows.push(rec);
+    }
+
+    // VO-only producers appear on Send Statements but were missing from Payroll.
+    if (pageTab === "view") {
+      for (const addon of payrollAddons) {
+        if (addon.addonType !== "voiceover") continue;
+        const producer =
+          (addon.producerId
+            ? producers.find((p) => p.id === addon.producerId)
+            : undefined) ||
+          findProducerByAssignmentKey(addon.producerInitials, producers);
+        if (!producer?.name?.trim()) continue;
+        const key = producerAssignmentKey(producer);
+        ensureGroup(key, producer.name.trim(), producer);
       }
-      groups[idx].rows.push(rec);
     }
 
     const withTotals = groups.map((group) => {
       if (group.key === "__unassigned__") {
-        return { ...group, total: 0 };
+        return {
+          ...group,
+          total: 0,
+          mixCount: group.rows.length,
+          voiceoverCount: 0,
+          voiceoverRows: [] as ProducerFacingPayrollRow[],
+        };
       }
+      // Same statement builder as Send — mixes in this card + VO addons for producer.
       const statementRows = getProducerFacingPayrollRows(
         group.rows,
         allOrders,
@@ -931,19 +1069,34 @@ export default function PayrollPage() {
         payrollAddons,
         orderById
       );
+      const voiceoverRows = statementRows.filter(isVoiceoverStatementRow);
       const total = statementRows.reduce(
         (sum, row) => sum + (row.rawTotalPayout || 0),
         0
       );
-      return { ...group, total };
+      return {
+        ...group,
+        mixCount: group.rows.length,
+        voiceoverCount: voiceoverRows.length,
+        voiceoverRows,
+        total,
+      };
     });
+
+    // Drop empty cards (no filtered mixes and no VOs).
+    const nonEmpty = withTotals.filter(
+      (g) =>
+        g.key === "__unassigned__"
+          ? g.rows.length > 0
+          : g.rows.length > 0 || g.voiceoverCount > 0
+    );
 
     // A-Z / Z-A = producer card order (not program name). Unassigned stays last.
     const sortBy = tableFilters.sortBy ?? "newest";
-    if (sortBy !== "name_az" && sortBy !== "name_za") return withTotals;
+    if (sortBy !== "name_az" && sortBy !== "name_za") return nonEmpty;
 
-    const assigned = withTotals.filter((g) => g.key !== "__unassigned__");
-    const unassigned = withTotals.filter((g) => g.key === "__unassigned__");
+    const assigned = nonEmpty.filter((g) => g.key !== "__unassigned__");
+    const unassigned = nonEmpty.filter((g) => g.key === "__unassigned__");
     assigned.sort((a, b) => {
       const cmp = a.name.localeCompare(b.name, undefined, {
         sensitivity: "base",
@@ -953,6 +1106,7 @@ export default function PayrollPage() {
     return [...assigned, ...unassigned];
   }, [
     boardTabActive,
+    pageTab,
     filtered,
     producers,
     allOrders,
@@ -1409,41 +1563,31 @@ export default function PayrollPage() {
     removePayrollAddon,
   ]);
 
-  const sendPayPeriodBounds = useMemo(() => {
-    const sendPeriodFilter = payPeriodRangeToDateFilter(sendPayPeriod);
-    const bounds = calculateDateBounds(sendPeriodFilter.type, sendPeriodFilter.value);
-    return {
-      start: bounds.start ? toCanonicalIsoDate(bounds.start) : "",
-      end: bounds.end ? toCanonicalIsoDate(bounds.end) : "",
-    };
-  }, [sendPayPeriod]);
-
-  // Send: every unpaid mix + every VO/rush addon (any category / subtype).
+  // Send: unpaid board mixes + VOs, clipped to confirmed period ranges (union).
   const sendPayrollRecords = payrollRecords;
   const sendPayrollAddons = payrollAddons;
 
-  const sendProducerNames = useMemo(
-    () =>
-      getPayrollSendProducerNames(
-        sendPayrollRecords,
-        orderById,
-        producers,
-        null,
-        "all",
-        "all",
-        sendPayPeriodBounds,
-        sendPayrollAddons,
-        payrollRecords
-      ),
-    [
+  const sendProducerNames = useMemo(() => {
+    if (!sendPeriod?.ranges?.length) return [];
+    return getPayrollSendProducerNames(
       sendPayrollRecords,
       orderById,
       producers,
-      sendPayPeriodBounds,
+      null,
+      "all",
+      "all",
+      sendPeriod.ranges,
       sendPayrollAddons,
-      payrollRecords,
-    ]
-  );
+      payrollRecords
+    );
+  }, [
+    sendPeriod,
+    sendPayrollRecords,
+    orderById,
+    producers,
+    sendPayrollAddons,
+    payrollRecords,
+  ]);
 
   // Names already come from period-scoped mixes/VO — do not rebuild every
   // producer statement here (1-year Send would OOM on large boards).
@@ -2141,6 +2285,11 @@ export default function PayrollPage() {
     ]
   );
 
+  const visibleColumns = useMemo(
+    () => applyPayrollColumnPrefs(columns, columnPrefs),
+    [columns, columnPrefs]
+  );
+
   const miscAdjustmentExisting = useMemo(
     () =>
       miscAdjustmentRecord
@@ -2225,64 +2374,94 @@ export default function PayrollPage() {
             ? "Ready for payout"
             : pageTab === "archive"
               ? "Paid mixes · delete forever when done"
-              : pageTab === "voiceovers"
-                ? undefined
-                : "Filter producers, preview statements, and send via Gmail"
+              : undefined
+        }
+        headerActions={
+          <div className="flex flex-wrap items-center gap-2">
+            {pageTab === "send" ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setPageTab("view");
+                  setSendPeriod(null);
+                  void prefetchMtdBoardCounts({ scope: "payroll" }).then(() =>
+                    syncPayrollBadgeFromCache()
+                  );
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-brand-line/70 bg-white px-3 text-[13px] font-semibold text-brand-ink shadow-sm transition hover:border-brand-line hover:bg-brand-bg/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-orange/20"
+                title="Back to unpaid payroll"
+              >
+                <span>Back to Payroll</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setSendPeriodModalOpen(true)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-brand-line/70 bg-white px-3 text-[13px] font-semibold text-brand-ink shadow-sm transition hover:border-brand-line hover:bg-brand-bg/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-orange/20"
+                title="Send producer statements"
+              >
+                <Send className="h-4 w-4" strokeWidth={2} />
+                <span>Send Statements</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (pageTab === "archive") {
+                  setPageTab("view");
+                  void prefetchMtdBoardCounts({ scope: "payroll" }).then(() =>
+                    syncPayrollBadgeFromCache()
+                  );
+                  return;
+                }
+                setPageTab("archive");
+              }}
+              aria-pressed={pageTab === "archive"}
+              className={clsx(
+                "inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-[13px] font-semibold shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-orange/20",
+                pageTab === "archive"
+                  ? "border-brand-orange/40 bg-brand-orange-soft/40 text-brand-orange"
+                  : "border-brand-line/70 bg-white text-brand-ink hover:border-brand-line hover:bg-brand-bg/60"
+              )}
+              title={
+                pageTab === "archive"
+                  ? "Back to unpaid payroll"
+                  : "View paid mixes archive"
+              }
+            >
+              <Archive className="h-4 w-4" strokeWidth={2} />
+              <span>Archive</span>
+            </button>
+          </div>
         }
         tabs={
-          <Tabs
-            accent="orange"
-            value={pageTab}
-            onChange={(value) => {
-              const next = value as PayrollPageTab;
-              setPageTab(next);
-              // Payroll badge only — Archive never warms /mtd/counts.
-              if (next === "view") {
-                void prefetchMtdBoardCounts({ scope: "payroll" }).then(() =>
-                  syncPayrollBadgeFromCache()
-                );
-              }
-            }}
-            options={[
-              {
-                value: "view",
-                label: "Payroll",
-                count: payrollBadgeTotal || undefined,
-              },
-              {
-                value: "archive",
-                label: "Archive",
-              },
-              {
-                value: "voiceovers",
-                label: "Add Voiceover",
-              },
-              {
-                value: "send",
-                label: "Send Statements",
-                count: sendStatementProducerNames.length || undefined,
-              },
-            ]}
-          />
-        }
-        exportAction={
-          pageTab === "view"
-            ? {
-                label: "CSV",
-                onClick: () => {
-                  const csv = generatePayrollCsv(
-                    filtered,
-                    allOrders,
-                    producers,
-                    payrollAddons
+          pageTab === "send" ? undefined : (
+            <Tabs
+              accent="orange"
+              value={pageTab === "archive" ? "" : pageTab}
+              onChange={(value) => {
+                const next = value as PayrollPageTab;
+                setPageTab(next);
+                // Payroll badge only — Archive never warms /mtd/counts.
+                if (next === "view") {
+                  void prefetchMtdBoardCounts({ scope: "payroll" }).then(() =>
+                    syncPayrollBadgeFromCache()
                   );
-                  triggerCsvDownload(
-                    `Payroll_Export_${todayIso()}.csv`,
-                    csv
-                  );
+                }
+              }}
+              options={[
+                {
+                  value: "view",
+                  label: "Payroll",
+                  count: payrollBadgeTotal || undefined,
                 },
-              }
-            : undefined
+                {
+                  value: "voiceovers",
+                  label: "Add Voiceover",
+                },
+              ]}
+            />
+          )
         }
         toolbar={
           pageTab === "view" || pageTab === "archive" ? (
@@ -2302,6 +2481,14 @@ export default function PayrollPage() {
                   ...DEFAULT_MTD_TABLE_FILTERS,
                   sortBy: prev.sortBy ?? "newest",
                 }))
+              }
+              afterSort={
+                <PayrollColumnsMenu
+                  grouped
+                  userId={user?.id}
+                  prefs={columnPrefs}
+                  onPrefsChange={setColumnPrefs}
+                />
               }
             />
           ) : pageTab === "voiceovers" ? (
@@ -2386,7 +2573,7 @@ export default function PayrollPage() {
             <div className="dashboard-panel dashboard-panel-framed overflow-hidden">
               <DataTable
                 key="archive"
-                columns={columns}
+                columns={visibleColumns}
                 data={filtered}
                 rowKey={(rec) => rec.id}
                 emptyMessage={emptyMessage}
@@ -2426,7 +2613,7 @@ export default function PayrollPage() {
             {payrollBoardLoading && filtered.length === 0 ? (
               <div className="dashboard-panel dashboard-panel-framed overflow-hidden">
                 <DataTable
-                  columns={columns}
+                  columns={visibleColumns}
                   data={[]}
                   rowKey={(rec) => rec.id}
                   emptyMessage={emptyMessage}
@@ -2439,7 +2626,7 @@ export default function PayrollPage() {
             ) : payrollProducerGroups.length === 0 ? (
               <div className="dashboard-panel dashboard-panel-framed overflow-hidden">
                 <DataTable
-                  columns={columns}
+                  columns={visibleColumns}
                   data={[]}
                   rowKey={(rec) => rec.id}
                   emptyMessage={emptyMessage}
@@ -2450,13 +2637,6 @@ export default function PayrollPage() {
               </div>
             ) : (
               payrollProducerGroups.map((group, index) => {
-                const mixLabel = `${group.rows.length} mix${
-                  group.rows.length === 1 ? "" : "es"
-                }`;
-                const summary =
-                  group.key === "__unassigned__"
-                    ? mixLabel
-                    : `${mixLabel} · ${formatPrice(group.total)}`;
                 return (
                   <ProducerGroupSection
                     key={group.key}
@@ -2468,25 +2648,52 @@ export default function PayrollPage() {
                         ? "?"
                         : group.producer?.initials || group.key
                     }
-                    summary={summary}
                     collapsed={collapsedProducerGroups.has(group.key)}
                     onToggle={() => toggleProducerGroupCollapsed(group.key)}
+                    voiceoverCount={group.voiceoverCount}
+                    onViewVoiceovers={
+                      group.voiceoverRows.length > 0
+                        ? () =>
+                            setVoiceoversModal({
+                              name: group.name,
+                              rows: group.voiceoverRows,
+                            })
+                        : undefined
+                    }
+                    onMoveAllToArchive={
+                      isViewOnly || group.rows.length === 0
+                        ? undefined
+                        : () => {
+                            setMarkPaidRecord(null);
+                            setMarkPaidGroup({
+                              name: group.name,
+                              rows: group.rows,
+                            });
+                          }
+                    }
+                    moveAllDisabled={isViewOnly || group.rows.length === 0}
                   >
-                    <div className="dashboard-panel dashboard-panel-framed overflow-hidden rounded-2xl">
-                      <DataTable
-                        key={`view-${group.key}`}
-                        columns={columns}
-                        data={group.rows}
-                        rowKey={(rec) => rec.id}
-                        emptyMessage={emptyMessage}
-                        pageSize={15}
-                        resetKey={`view-${group.key}-${searchQuery}-${boardProducerFilter}`}
-                        embedded
-                        showScrollIndicator={false}
-                        highlightRowKey={highlightId}
-                        onClearHighlight={clearHighlight}
-                      />
-                    </div>
+                    {group.rows.length > 0 ? (
+                      <div className="dashboard-panel dashboard-panel-framed overflow-hidden rounded-2xl">
+                        <DataTable
+                          key={`view-${group.key}`}
+                          columns={visibleColumns}
+                          data={group.rows}
+                          rowKey={(rec) => rec.id}
+                          emptyMessage={emptyMessage}
+                          pageSize={10}
+                          resetKey={`view-${group.key}-${searchQuery}-${boardProducerFilter}`}
+                          embedded
+                          showScrollIndicator={false}
+                          highlightRowKey={highlightId}
+                          onClearHighlight={clearHighlight}
+                        />
+                      </div>
+                    ) : (
+                      <p className="px-1 text-[12px] text-brand-ink-secondary">
+                        No unpaid mixes. Voiceover payouts only.
+                      </p>
+                    )}
                   </ProducerGroupSection>
                 );
               })
@@ -2517,20 +2724,30 @@ export default function PayrollPage() {
             onAdd={addPayrollAddon}
             onDelete={handleDeleteAddon}
           />
-        ) : (
+        ) : sendPeriod ? (
           <PayrollSendPanel
             producerNames={sendStatementProducerNames}
             categoryProducers={producers}
             selectedSendEditor={selectedSendEditor}
-            payPeriod={sendPayPeriod}
+            sendPeriod={sendPeriod}
             payrollRecords={sendPayrollRecords}
             allOrders={allOrders}
             producers={producers}
             payrollAddons={sendPayrollAddons}
             sortBy={sendSortBy}
           />
-        )}
+        ) : null}
       </div>
+
+      <SendStatementsPeriodModal
+        open={sendPeriodModalOpen}
+        onClose={() => setSendPeriodModalOpen(false)}
+        onConfirm={(selection) => {
+          setSendPeriod(selection);
+          setSendPeriodModalOpen(false);
+          setPageTab("send");
+        }}
+      />
 
       <PayoutCalculationModal
         open={Boolean(payoutViewRecord)}
@@ -2542,12 +2759,28 @@ export default function PayrollPage() {
       />
 
       <MarkPaidConfirmModal
-        open={Boolean(markPaidRecord)}
+        open={Boolean(markPaidRecord) || Boolean(markPaidGroup)}
         record={markPaidRecord}
-        onClose={() => setMarkPaidRecord(null)}
+        producerName={markPaidGroup?.name}
+        mixCount={markPaidGroup?.rows.length ?? 0}
+        onClose={() => {
+          setMarkPaidRecord(null);
+          setMarkPaidGroup(null);
+        }}
         onConfirm={() => {
+          if (markPaidGroup) {
+            markPaidMany(markPaidGroup.rows, markPaidGroup.name);
+            return;
+          }
           if (markPaidRecord) markPaid(markPaidRecord);
         }}
+      />
+
+      <ProducerVoiceoversModal
+        open={Boolean(voiceoversModal)}
+        producerName={voiceoversModal?.name ?? ""}
+        rows={voiceoversModal?.rows ?? []}
+        onClose={() => setVoiceoversModal(null)}
       />
 
       <MiscAdjustmentModal

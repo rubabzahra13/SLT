@@ -55,6 +55,50 @@ export function formatDisplayDate(value?: string | null): string {
   });
 }
 
+/** Compact inclusive range: `Dec 1-8, 2026` / `Nov 1 - Dec 8, 2026`. */
+export function formatCompactDateRange(
+  start?: string | null,
+  end?: string | null
+): string {
+  const startIso = toIsoDateString(start);
+  const endIso = toIsoDateString(end);
+  const startDate = parseFlexibleDate(startIso);
+  const endDate = parseFlexibleDate(endIso);
+  if (!startDate || !endDate) {
+    const a = formatDisplayDate(start);
+    const b = formatDisplayDate(end);
+    if (a === "-" && b === "-") return "-";
+    if (a === b) return a;
+    return `${a} to ${b}`;
+  }
+
+  const sameDay = startIso === endIso;
+  const sameMonth =
+    startDate.getFullYear() === endDate.getFullYear() &&
+    startDate.getMonth() === endDate.getMonth();
+  const sameYear = startDate.getFullYear() === endDate.getFullYear();
+  const monthDay = (d: Date) =>
+    d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const withYear = (d: Date) =>
+    d.toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+
+  if (sameDay) return withYear(startDate);
+  if (sameMonth) {
+    return `${monthDay(startDate).replace(
+      /(\d+)$/,
+      `$1-${endDate.getDate()}`
+    )}, ${startDate.getFullYear()}`;
+  }
+  if (sameYear) {
+    return `${monthDay(startDate)} - ${monthDay(endDate)}, ${startDate.getFullYear()}`;
+  }
+  return `${withYear(startDate)} - ${withYear(endDate)}`;
+}
+
 /** Date + time for order createdAt (keeps clock when ISO has time). */
 export function formatDisplayDateTime(value?: string | null): string {
   const raw = String(value || "").trim();

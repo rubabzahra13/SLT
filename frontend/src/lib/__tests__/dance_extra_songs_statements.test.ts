@@ -129,7 +129,9 @@ describe("Dance extras → Send Statements", () => {
 
     const uiCols = producerStatementColumnsForRows(cheerRows);
     const csv = buildCsvString(uiCols, cheerRows);
-    const excel = generatePayrollExcelAttachment(cheerRows);
+    const excelBytes = generatePayrollExcelAttachment(cheerRows);
+    // STORED zip keeps worksheet XML as plaintext — labels are searchable.
+    const excelText = Buffer.from(excelBytes).toString("utf8");
     const plain = renderPayrollRowsPlainText(cheerRows);
 
     assert.ok(!uiCols.some((c) => c.key.startsWith("danceExtra")));
@@ -143,7 +145,7 @@ describe("Dance extras → Send Statements", () => {
         `CSV missing UI column ${col.label}`
       );
       assert.ok(
-        excel.includes(col.label),
+        excelText.includes(col.label),
         `Excel attachment missing UI column ${col.label}`
       );
       assert.ok(
@@ -151,7 +153,7 @@ describe("Dance extras → Send Statements", () => {
         `Plain email missing UI column ${col.label}`
       );
     }
-    assert.equal(excel.includes("Dance Extra Songs"), false);
+    assert.equal(excelText.includes("Dance Extra Songs"), false);
     assert.equal(plain.includes("Dance Extra Songs"), false);
     assert.equal(csv.includes("Dance Extra Songs"), false);
   });

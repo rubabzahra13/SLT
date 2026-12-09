@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
+  CalendarDays,
   Check,
   ChevronDown,
   Lock,
@@ -1200,37 +1201,55 @@ export function AssignEditorModal({
           className="flex h-0 min-h-0 flex-1 flex-col overflow-hidden"
         >
           {showCompactAssigned ? (
-            <div className="flex min-h-0 flex-col px-6 py-5">
-              <div className="space-y-5">
+            <div
+              className={clsx(
+                "min-h-0 flex-1 overflow-y-auto overscroll-contain py-5",
+                isPage ? "px-6 lg:px-8" : "px-6"
+              )}
+            >
+              <div className="w-full max-w-xl space-y-5">
                 <div>
-                  <p className="text-label">Producer</p>
-                  <p className="mt-0.5 text-[11px] text-brand-ink-tertiary">
-                    Requested:{" "}
-                    <span className="font-semibold text-brand-ink">
-                      {formatRequestedProducerDisplay(
-                        requestedEditor,
-                        producers
-                      )}
-                    </span>
-                  </p>
+                  <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-brand-ink-tertiary">
+                      Producer
+                    </p>
+                    <p className="text-[11px] text-brand-ink-tertiary">
+                      Requested{" "}
+                      <span className="font-semibold text-brand-ink">
+                        {formatRequestedProducerDisplay(
+                          requestedEditor,
+                          producers
+                        )}
+                      </span>
+                    </p>
+                  </div>
                   {displayAssigned ? (
-                    <div className="mt-1.5 rounded-xl border border-brand-line/70 bg-brand-bg/50 px-3 py-2.5">
-                      <div className="flex items-center gap-2.5">
+                    <div className="overflow-hidden rounded-2xl border border-brand-line/70 bg-white shadow-[var(--shadow-premium-sm)]">
+                      <div className="flex items-center gap-3 px-4 py-3.5">
                         <Avatar
                           producer={assignedProducer}
                           initials={displayAssigned}
-                          size="sm"
+                          size="md"
                         />
                         <div className="min-w-0 flex-1">
-                          <p className="text-[13px] font-semibold text-brand-ink">
-                            {displayAssigned}
+                          <p className="truncate text-[15px] font-semibold tracking-tight text-brand-ink">
+                            {assignedProducer?.name?.trim() || displayAssigned}
                           </p>
-                          <p className="text-[11px] text-brand-ink-tertiary">
-                            {isViewOnly ? "Assigned on MTD" : "Currently assigned"}
-                          </p>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <span className="inline-flex items-center rounded-md bg-brand-signature/10 px-1.5 py-0.5 text-[10px] font-bold text-brand-signature ring-1 ring-inset ring-brand-signature/20">
+                              {isViewOnly
+                                ? "Assigned on MTD"
+                                : "Currently assigned"}
+                            </span>
+                            {assignedProducer?.initials || displayAssigned ? (
+                              <span className="text-[11px] font-medium tabular-nums text-brand-ink-tertiary">
+                                {assignedProducer?.initials || displayAssigned}
+                              </span>
+                            ) : null}
+                          </div>
                         </div>
                         {isViewOnly ? (
-                          <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand-bg text-brand-ink-tertiary">
+                          <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-brand-line/60 bg-brand-bg text-brand-ink-tertiary">
                             <Lock className="h-3.5 w-3.5" strokeWidth={2} />
                           </span>
                         ) : (
@@ -1239,7 +1258,7 @@ export function AssignEditorModal({
                             onClick={handleUnassign}
                             title="Unassign producer"
                             aria-label="Unassign producer"
-                            className="inline-flex h-7 shrink-0 items-center justify-center rounded-lg border border-brand-line/70 bg-brand-elevated px-2.5 text-[11px] font-semibold text-brand-ink-secondary transition hover:border-brand-warning/40 hover:bg-brand-warning/10 hover:text-brand-warning"
+                            className="inline-flex h-8 shrink-0 items-center justify-center rounded-xl border border-brand-line/70 bg-brand-bg px-3 text-[11px] font-semibold text-brand-ink-secondary transition hover:border-brand-warning/45 hover:bg-brand-warning/10 hover:text-brand-warning"
                           >
                             Unassign
                           </button>
@@ -1247,27 +1266,61 @@ export function AssignEditorModal({
                       </div>
                     </div>
                   ) : (
-                    <div className="mt-1.5 rounded-xl border border-brand-line/70 bg-brand-bg/50 px-3 py-2.5">
-                      <p className="text-[13px] font-medium text-brand-ink-tertiary">
+                    <div className="overflow-hidden rounded-2xl border border-dashed border-brand-line/70 bg-white px-4 py-3.5 shadow-[var(--shadow-premium-sm)]">
+                      <p className="text-[14px] font-semibold text-brand-ink-secondary">
                         No producer assigned
                       </p>
-                      <p className="mt-1 text-[11px] text-brand-ink-tertiary">
-                        Assign a producer on the Orders tab before moving to MTD.
+                      <p className="mt-1 text-[11px] leading-snug text-brand-ink-tertiary">
+                        Assign a producer on the Orders tab before moving to
+                        MTD.
                       </p>
                     </div>
                   )}
                 </div>
 
                 {showProducerBooking ? (
-                  <div className="rounded-xl border border-brand-line/70 bg-brand-bg/40 px-3 py-2.5">
-                    <p className="text-label">Producer booking</p>
-                    <p className="mt-0.5 text-[11px] leading-snug text-brand-ink-tertiary">
-                      Booked work days from assignment (non-work days excluded).
-                      Reassign to change them.
-                    </p>
-                    <p className="mt-2.5 text-[13px] font-semibold tabular-nums tracking-tight text-brand-ink">
-                      {producerBookingLabel}
-                    </p>
+                  <div>
+                    <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-brand-ink-tertiary">
+                        Producer booking
+                      </p>
+                      {bookingDaySummary &&
+                      bookingDaySummary.includedCount > 0 ? (
+                        <span className="inline-flex items-center rounded-md bg-brand-signature/10 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-brand-signature ring-1 ring-inset ring-brand-signature/20">
+                          {bookingDaySummary.includedCount}{" "}
+                          {bookingDaySummary.includedCount === 1
+                            ? "day"
+                            : "days"}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="overflow-hidden rounded-2xl border border-brand-line/70 bg-white shadow-[var(--shadow-premium-sm)]">
+                      <div className="flex items-start gap-3 px-4 py-3.5">
+                        <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-blue-soft text-brand-signature ring-1 ring-inset ring-brand-blue/20">
+                          <CalendarDays
+                            className="h-4 w-4"
+                            strokeWidth={2.25}
+                          />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[15px] font-semibold tabular-nums tracking-tight text-brand-ink">
+                            {producerBookingLabel}
+                          </p>
+                          {bookingDaySummary &&
+                          bookingDaySummary.excludedNotes.length > 0 ? (
+                            <div className="mt-1.5 space-y-0.5 text-[11px] leading-snug text-brand-ink-tertiary">
+                              {bookingDaySummary.excludedNotes.map((note) => (
+                                <p key={note}>{note}</p>
+                              ))}
+                            </div>
+                          ) : null}
+                          <p className="mt-2 text-[11px] leading-snug text-brand-ink-tertiary">
+                            Work days from assignment · non-work days excluded.
+                            Reassign to change them.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 ) : null}
 
@@ -1652,23 +1705,18 @@ export function AssignEditorModal({
           title={showCompactAssigned ? "View assignment" : "Assign producer"}
           subtitle={`${activeRecord.programName} · ${genreLabel} specialists`}
           meta={requestedHeaderMeta}
-          headerActions={
-            returnHref ? (
+        />
+        <div className="flex h-0 min-h-0 flex-1 flex-col overflow-hidden">
+          {returnHref ? (
+            <div className="shrink-0 px-6 pt-4 lg:px-8">
               <Link
                 href={returnHref}
                 className="inline-flex h-8 items-center gap-1 rounded-lg border border-brand-line bg-brand-elevated/90 px-3 text-[12px] font-semibold text-brand-ink-secondary transition hover:bg-brand-elevated hover:text-brand-ink"
               >
                 ← Back
               </Link>
-            ) : null
-          }
-        />
-        <div
-          className={clsx(
-            "flex h-0 min-h-0 flex-1 flex-col overflow-hidden",
-            showCompactAssigned && "mx-6 max-w-lg lg:mx-8"
-          )}
-        >
+            </div>
+          ) : null}
           {assignmentForm}
         </div>
         {limitConfirmModal}

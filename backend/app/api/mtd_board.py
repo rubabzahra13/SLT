@@ -20,7 +20,25 @@ from app.api.mtd import (
 )
 from app.core.database import SessionLocal, get_db
 from app.lib.created_at_bounds import apply_created_at_bounds
+from app.lib.csv_export import (
+    CSV_UTF8_BOM,
+    csv_cheer_subtype,
+    csv_content_disposition,
+    csv_dance_subtype,
+    csv_date,
+    csv_datetime,
+    csv_export_filename,
+    csv_form_type,
+    csv_money,
+    csv_status,
+    csv_text,
+)
 from app.lib.pagination import page_token_query, paginate_keyset_by_created
+from app.lib.producer_assignment import (
+    canonical_producer_assignment_key,
+    normalize_producer_key,
+    resolve_producer_by_assignment_key,
+)
 from app.models.mtd_record import MTDRecord
 from app.models.order import Order
 from app.models.user import User
@@ -88,6 +106,7 @@ def _mtd_board_query(
     status: str | None,
     created_after: str | None = None,
     created_before: str | None = None,
+    assigned_producer: str | None = None,
 ):
     query = db.query(MTDRecord).options(*_mtd_load_options())
     query = _apply_mtd_scope(query, scope)
@@ -127,6 +146,26 @@ def _mtd_board_query(
                 MTDRecord.section.ilike(term),
             )
         )
+
+    raw_assigned = (assigned_producer or "").strip()
+    if raw_assigned and raw_assigned.lower() not in ("all", "all producers"):
+        producer = resolve_producer_by_assignment_key(db, raw_assigned)
+        if producer is not None:
+            key_norm = normalize_producer_key(
+                canonical_producer_assignment_key(producer)
+            )
+            name_norm = normalize_producer_key(producer.name)
+            initials_norm = normalize_producer_key(producer.initials)
+            clauses = [Order.assigned_producer_id == producer.id]
+            for candidate in (key_norm, name_norm, initials_norm):
+                if candidate:
+                    clauses.append(func.upper(Order.assigned_producer) == candidate)
+            query = query.filter(or_(*clauses))
+        else:
+            query = query.filter(
+                func.upper(Order.assigned_producer)
+                == normalize_producer_key(raw_assigned)
+            )
 
     return query
 
@@ -168,6 +207,7 @@ def get_mtd_board(
     status: str | None = None,
     created_after: str | None = None,
     created_before: str | None = None,
+    assigned_producer: str | None = None,
     page_size: int | None = Query(None, ge=1, le=500),
     page_token: str | None = Depends(page_token_query),
     db: Session = Depends(get_db),
@@ -184,6 +224,7 @@ def get_mtd_board(
         status=status,
         created_after=created_after,
         created_before=created_before,
+        assigned_producer=assigned_producer,
     )
     page, next_token = paginate_keyset_by_created(
         query,
@@ -333,22 +374,22 @@ def _get_mtd_counts_db(
 _EXPORT_ROW_CAP = 5000
 _EXPORT_PAGE_SIZE = 250
 _EXPORT_CSV_HEADERS = [
-    "id",
-    "created_at",
-    "form_type",
-    "cheer_form_subtype",
-    "dance_form_subtype",
-    "school_gym_name",
-    "team_name",
-    "coach_name",
-    "contact_name",
-    "package",
-    "invoice",
-    "assigned_producer",
-    "mix_start_date",
-    "mix_end_date",
-    "status",
-    "price",
+    "ID",
+    "Timestamp",
+    "Form",
+    "Cheer Subtype",
+    "Dance Subtype",
+    "Program",
+    "Team",
+    "Coach",
+    "Contact",
+    "Package",
+    "Invoice #",
+    "Assigned Producer",
+    "Mix Start Date",
+    "Mix Due Date",
+    "Status",
+    "Package Price",
 ]
 
 
@@ -362,6 +403,7 @@ def export_mtd_csv(
     status: str | None = None,
     created_after: str | None = None,
     created_before: str | None = None,
+    assigned_producer: str | None = None,
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
@@ -376,17 +418,19 @@ def export_mtd_csv(
         status=status,
         created_after=created_after,
         created_before=created_before,
+        assigned_producer=assigned_producer,
     )
     query = query.order_by(
         func.coalesce(Order.created_at, MTDRecord.created_at).desc(),
         MTDRecord.id.desc(),
     )
+    filename = csv_export_filename("MTD_Export")
 
     def iter_csv_chunks():
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow(_EXPORT_CSV_HEADERS)
-        yield buf.getvalue()
+        yield CSV_UTF8_BOM + buf.getvalue()
 
         fetched = 0
         while fetched < _EXPORT_ROW_CAP:
@@ -401,27 +445,44 @@ def export_mtd_csv(
                 created = _board_timestamp(row)
                 writer.writerow(
                     [
-                        str(row.id),
-                        created.isoformat() if created else "",
-                        (order.form_type if order is not None else "") or "",
-                        (order.cheer_form_subtype if order is not None else "")
-                        or "",
-                        (order.dance_form_subtype if order is not None else "")
-                        or "",
-                        (order.school_gym_name if order is not None else "")
-                        or "",
-                        (order.team_name if order is not None else "") or "",
-                        (order.coach_name if order is not None else "") or "",
-                        (order.contact_name if order is not None else "") or "",
-                        (order.package if order is not None else "") or "",
-                        row.invoice or "",
-                        (order.assigned_producer if order is not None else "")
-                        or "",
-                        (order.mix_start_date if order is not None else "")
-                        or "",
-                        (order.mix_end_date if order is not None else "") or "",
-                        row.status or "",
-                        str(row.price or 0),
+                        csv_text(row.id),
+                        csv_datetime(created),
+                        csv_form_type(
+                            order.form_type if order is not None else ""
+                        ),
+                        csv_cheer_subtype(
+                            order.cheer_form_subtype
+                            if order is not None
+                            else ""
+                        ),
+                        csv_dance_subtype(
+                            order.dance_form_subtype
+                            if order is not None
+                            else ""
+                        ),
+                        csv_text(
+                            order.school_gym_name if order is not None else ""
+                        ),
+                        csv_text(order.team_name if order is not None else ""),
+                        csv_text(order.coach_name if order is not None else ""),
+                        csv_text(
+                            order.contact_name if order is not None else ""
+                        ),
+                        csv_text(order.package if order is not None else ""),
+                        csv_text(row.invoice),
+                        csv_text(
+                            order.assigned_producer
+                            if order is not None
+                            else ""
+                        ),
+                        csv_date(
+                            order.mix_start_date if order is not None else ""
+                        ),
+                        csv_date(
+                            order.mix_end_date if order is not None else ""
+                        ),
+                        csv_status(row.status),
+                        csv_money(row.price),
                     ]
                 )
             yield buf.getvalue()
@@ -433,8 +494,8 @@ def export_mtd_csv(
 
     return StreamingResponse(
         iter_csv_chunks(),
-        media_type="text/csv",
+        media_type="text/csv; charset=utf-8",
         headers={
-            "Content-Disposition": 'attachment; filename="mtd_export.csv"'
+            "Content-Disposition": csv_content_disposition(filename),
         },
     )
