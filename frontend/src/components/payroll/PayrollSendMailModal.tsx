@@ -14,7 +14,6 @@ import {
   Send,
   X,
 } from "lucide-react";
-import { triggerExcelDownload } from "@/lib/csv-download";
 import {
   producerStatementColumnsForRows,
   type ProducerFacingPayrollRow,
@@ -22,8 +21,14 @@ import {
 import {
   buildPayrollAttachmentPresentation,
   generatePayrollExcelAttachment,
+  MAIL_TEASER_ROW_CAP,
   type PayrollMailDraft,
 } from "@/lib/producer-payroll-mail";
+import {
+  packStatementFile,
+  triggerStatementFileDownload,
+  yieldToBrowser,
+} from "@/lib/statement-delivery";
 
 export type PayrollSendPreviewItem = {
   producerName: string;
@@ -40,6 +45,8 @@ type PayrollSendMailModalProps = {
   gmailFrom?: string | null;
   canSend: boolean;
   isSending: boolean;
+  /** e.g. "Sending 3 of 12…" during a bulk send. */
+  sendProgressLabel?: string | null;
   onSend: () => void;
   /**
    * Resolve statement rows for the Excel attachment preview when the mail
@@ -54,10 +61,15 @@ type PayrollSendMailModalProps = {
   sendError?: string | null;
   sent?: boolean;
   sentSummary?: string | null;
+  /**
+   * Storage assemble download for this producer (same file as email link).
+   * Falls back inside the parent when Storage is missing/full.
+   */
+  onDownloadStatement?: (producerName: string) => Promise<void>;
 };
 
 /** Preview teasers stay tiny; Download still builds the full workbook. */
-const MAIL_PREVIEW_TEASER_ROWS = 5;
+const MAIL_PREVIEW_TEASER_ROWS = MAIL_TEASER_ROW_CAP;
 
 function IncompletePreviewNotice({
   shown,
@@ -85,27 +97,47 @@ function PayrollAttachmentViewer({
   periodLabel,
   rows,
   onClose,
+  onDownloadFile,
 }: {
   filename: string;
   producerName: string;
   periodLabel: string;
   rows: ProducerFacingPayrollRow[];
   onClose: () => void;
+  /** Prefer Storage assemble; browser build only if this is omitted. */
+  onDownloadFile?: () => Promise<void>;
 }) {
   const presentation = buildPayrollAttachmentPresentation(rows, {
     producerName,
     periodLabel,
   });
   const teaserRows = presentation.rows.slice(0, MAIL_PREVIEW_TEASER_ROWS);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
-  const handleDownload = () => {
-    triggerExcelDownload(
-      filename,
-      generatePayrollExcelAttachment(rows, {
+  // Same file producers get from the email link (Storage assemble when wired).
+  const handleDownload = async () => {
+    if (downloading) return;
+    setDownloading(true);
+    setDownloadError(null);
+    try {
+      if (onDownloadFile) {
+        await onDownloadFile();
+        return;
+      }
+      await yieldToBrowser();
+      const excelBytes = generatePayrollExcelAttachment(rows, {
         producerName,
         periodLabel,
-      })
-    );
+      });
+      triggerStatementFileDownload(await packStatementFile(excelBytes, filename));
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error ? `Download failed: ${err.message}` : "Download failed."
+      );
+    } finally {
+      setDownloading(false);
+    }
   };
 
   return (
@@ -113,23 +145,36 @@ function PayrollAttachmentViewer({
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-brand-line/60 px-5 py-3.5">
         <div className="min-w-0">
           <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-brand-ink-tertiary">
-            Email attachment
+            Statement file
           </p>
           <p className="mt-0.5 truncate text-[13px] font-semibold text-brand-ink">
             {filename}
           </p>
-          <p className="mt-0.5 text-[11px] text-brand-ink-tertiary">
-            Preview only. Download for the full file producers get.
+          <p
+            className={clsx(
+              "mt-0.5 text-[11px]",
+              downloadError ? "text-brand-danger" : "text-brand-ink-tertiary"
+            )}
+          >
+            {downloadError ??
+              "Preview only. Download gets the same Storage file producers receive."}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
-            onClick={handleDownload}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-brand-line/70 bg-white px-3 py-1.5 text-[12px] font-semibold text-brand-ink transition hover:border-brand-orange/40 hover:bg-brand-orange-soft/35 hover:text-brand-orange"
+            onClick={() => {
+              void handleDownload();
+            }}
+            disabled={downloading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-brand-line/70 bg-white px-3 py-1.5 text-[12px] font-semibold text-brand-ink transition hover:border-brand-orange/40 hover:bg-brand-orange-soft/35 hover:text-brand-orange disabled:cursor-wait disabled:opacity-70"
           >
-            <Download className="h-3.5 w-3.5" strokeWidth={2} />
-            Download
+            {downloading ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-orange" strokeWidth={2} />
+            ) : (
+              <Download className="h-3.5 w-3.5" strokeWidth={2} />
+            )}
+            {downloading ? "Preparing…" : "Download"}
           </button>
           <button
             type="button"
@@ -343,7 +388,7 @@ function PayrollMailPreview({
           type="button"
           onClick={onViewAttachment}
           disabled={!onViewAttachment}
-          title="View the Excel attachment that will be emailed"
+          title="View the statement file producers download from the email link"
           className={clsx(
             "flex w-full items-center gap-2 rounded-xl border border-brand-line/50 bg-brand-orange-soft/20 px-3 py-2.5 text-left transition",
             onViewAttachment
@@ -353,6 +398,7 @@ function PayrollMailPreview({
         >
           <Paperclip className="h-4 w-4 shrink-0 text-brand-orange" strokeWidth={2} />
           <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-brand-ink">
+            <span className="text-brand-ink-tertiary">Download link · </span>
             {draft.attachmentFilename}
           </span>
           {onViewAttachment ? (
@@ -371,6 +417,20 @@ function PayrollMailPreview({
         ) : (
           <PayrollMailTablePreview rows={rows} />
         )}
+        <div className="space-y-1.5">
+          <button
+            type="button"
+            onClick={onViewAttachment}
+            disabled={!onViewAttachment}
+            className="inline-flex items-center gap-2 rounded-[10px] bg-brand-signature px-5 py-2.5 text-[13px] font-semibold text-white transition hover:bg-brand-signature/90 disabled:cursor-default"
+          >
+            <Download className="h-4 w-4" strokeWidth={2} />
+            Download full statement
+          </button>
+          <p className="text-[11px] text-brand-ink-tertiary">
+            Producers get a secure download link. Large files arrive zipped.
+          </p>
+        </div>
         <p className="text-[13px] leading-relaxed text-brand-ink-secondary">{draft.footer}</p>
         <p className="whitespace-pre-line text-[13px] leading-relaxed text-brand-ink">
           {draft.signature}
@@ -387,12 +447,14 @@ export function PayrollSendMailModal({
   gmailFrom,
   canSend,
   isSending,
+  sendProgressLabel,
   onSend,
   resolveAttachmentRows,
   hydratePreviewItem,
   sendError,
   sent = false,
   sentSummary,
+  onDownloadStatement,
 }: PayrollSendMailModalProps) {
   const [mounted, setMounted] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -451,10 +513,10 @@ export function PayrollSendMailModal({
     hydratedByName.get(item.producerName) ?? item;
 
   const sendLabel = useMemo(() => {
-    if (isSending) return "Sending…";
+    if (isSending) return sendProgressLabel || "Sending…";
     if (multiple) return `Send ${items.length} separate emails`;
     return `Send to ${activeItem?.producerName ?? "editor"}`;
-  }, [isSending, multiple, items.length, activeItem?.producerName]);
+  }, [isSending, sendProgressLabel, multiple, items.length, activeItem?.producerName]);
 
   if (!mounted || !open || items.length === 0) return null;
 
@@ -491,8 +553,8 @@ export function PayrollSendMailModal({
                   {sent
                     ? sentSummary
                     : multiple
-                      ? "Each editor receives their own email with the statement table and an Excel attachment."
-                      : "Confirm the statement table and Excel attachment before sending."}
+                      ? "Each editor gets their own email with a 5-row preview and a link to download their full statement."
+                      : "Confirm the preview and statement file before sending. The producer gets a download link."}
                 </p>
               </div>
             </div>
@@ -622,11 +684,17 @@ export function PayrollSendMailModal({
 
         {attachmentView ? (
           <PayrollAttachmentViewer
+            key={attachmentView.producerName}
             filename={attachmentView.filename}
             producerName={attachmentView.producerName}
             periodLabel={attachmentView.periodLabel}
             rows={attachmentView.rows}
             onClose={() => setAttachmentView(null)}
+            onDownloadFile={
+              onDownloadStatement
+                ? () => onDownloadStatement(attachmentView.producerName)
+                : undefined
+            }
           />
         ) : null}
       </div>

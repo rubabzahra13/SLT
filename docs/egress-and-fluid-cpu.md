@@ -197,3 +197,25 @@ Payroll Archive bulk delete:
 - Client: Gmail-style checkboxes → confirm modal → optimistic cache drop → chunked API
 
 Follow that shape for future bulk archive / purge / mark-paid / export jobs.
+
+---
+
+## 9. Large payroll statements (year / 100k-ready)
+
+**Pattern:** object storage + signed URL (not browser build, not Gmail attach).
+
+1. **Month files** in private Supabase Storage (`statement-files`), one Excel per producer × calendar month.
+2. **Change log** on MTD / payroll-addon writes marks that month stale (lean insert + flag).
+3. **Cron**
+   - `GET /api/statement-prebuild/month-start` (1st of month) — build finished months YTD
+   - `GET /api/statement-prebuild/nightly` — retention + rebuild stale / touched months
+   - `GET /api/statement-prebuild/retention` (weekly) — drop month cache older than `STATEMENT_MONTH_RETENTION_MONTHS` (default 18) and assemble zips older than `STATEMENT_ASSEMBLE_MAX_AGE_DAYS` (default 35)  
+   Auth: `Authorization: Bearer $CRON_SECRET` (or `STATEMENT_CRON_SECRET`).
+4. **Send / Download (2 weeks and 1 year)** — `POST /api/statement-files/assemble` rebuilds only stale/partial months (exact ranges, gap days excluded), zips from Storage, returns signed URL. Email goes out **only after** the link exists. Body is a 5-row teaser.
+5. **Graceful failures**
+   - Storage not configured → **503**; UI falls back to browser build / attachment when rows are already loaded.
+   - Bucket full / quota → **507**; server runs aggressive retention once and retries the upload; if still full, UI falls back the same way and shows a clear message.
+   - Missing month object (DB row but deleted file) → force rebuild that month.
+   - Cron jobs skip/stop cleanly on storage-full instead of crashing the whole run.
+
+Env: `SUPABASE_SECRET_KEY` (or service role), `SUPABASE_PROJECT_URL` optional, `CRON_SECRET`.

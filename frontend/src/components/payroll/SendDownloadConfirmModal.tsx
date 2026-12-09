@@ -13,6 +13,8 @@ type SendDownloadConfirmModalProps = {
   open: boolean;
   title?: string;
   fileCount: number;
+  /** Overrides the default "N Excel files" wording (e.g. one zip). */
+  fileLabel?: string;
   filters: SendDownloadFilterLine[];
   confirming?: boolean;
   onClose: () => void;
@@ -23,6 +25,7 @@ export function SendDownloadConfirmModal({
   open,
   title = "Download statements?",
   fileCount,
+  fileLabel: fileLabelOverride,
   filters,
   confirming = false,
   onClose,
@@ -45,7 +48,8 @@ export function SendDownloadConfirmModal({
 
   if (!mounted || !open || fileCount <= 0) return null;
 
-  const fileLabel = `${fileCount} Excel file${fileCount === 1 ? "" : "s"}`;
+  const fileLabel =
+    fileLabelOverride ?? `${fileCount} Excel file${fileCount === 1 ? "" : "s"}`;
 
   return createPortal(
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">

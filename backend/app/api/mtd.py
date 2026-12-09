@@ -22,6 +22,7 @@ from app.schemas.mtd_record import (
 )
 from app.schemas.order import OrderSchema
 from app.services.board_events import board_event_hub
+from app.services.statement_invalidation import mark_statement_month_stale
 from app.services.mtd_identity import (
     ORDER_ASSIGNMENT_KEYS,
     ORDER_COLLECTION_KEYS,
@@ -258,6 +259,7 @@ def create_mtd_record(payload: MTDRecordCreateSchema, db: Session = Depends(get_
             if value is not None and hasattr(existing_mtd, field):
                 setattr(existing_mtd, field, value)
         ensure_mtd_section_from_order(existing_mtd, linked_order)
+        _invalidate_statement_for_mtd(db, existing_mtd, "update")
         db.commit()
         db.refresh(existing_mtd)
         return _serialize_mtd(_find_mtd(db, str(existing_mtd.id)) or existing_mtd)
@@ -280,6 +282,7 @@ def create_mtd_record(payload: MTDRecordCreateSchema, db: Session = Depends(get_
         **mtd_kwargs,
     )
     db.add(mtd)
+    _invalidate_statement_for_mtd(db, mtd, "create")
     try:
         db.commit()
     except IntegrityError:
@@ -339,6 +342,12 @@ def update_mtd_record(mtd_id: str, payload: MTDRecordUpdateSchema, db: Session =
     if "status" in unset and mtd.status == "completed":
         linked_order.status = "completed"
 
+    action = "update"
+    if "paid_at" in unset and mtd.paid_at:
+        action = "paid"
+    elif "in_payroll" in unset or "completed_at" in unset:
+        action = "complete" if mtd.in_payroll or mtd.completed_at else "update"
+    _invalidate_statement_for_mtd(db, mtd, action)
     db.commit()
     refreshed = _find_mtd(db, str(mtd.id)) or mtd
     _publish_mtd_updated(refreshed)
@@ -354,6 +363,21 @@ def _publish_mtd_updated(mtd: MTDRecord) -> None:
             "type": "mtd.updated",
             "mtd": _serialize_mtd(mtd).model_dump(mode="json"),
         }
+    )
+
+
+def _invalidate_statement_for_mtd(db: Session, mtd: MTDRecord, action: str) -> None:
+    order = mtd.order
+    if order is None and mtd.order_id:
+        order = db.query(Order).filter(Order.id == mtd.order_id).first()
+    when = mtd.completed_at or (order.mix_end_date if order else None) or mtd.updated_at
+    mark_statement_month_stale(
+        db,
+        entry_id=str(mtd.id),
+        action=action,
+        when=when,
+        producer_id=order.assigned_producer_id if order else None,
+        producer_key=order.assigned_producer if order else None,
     )
 
 
@@ -384,7 +408,7 @@ def _bulk_delete_mtd_rows(db: Session, ids: list[uuid.UUID]) -> int:
         return 0
 
     rows = (
-        db.query(MTDRecord.id, MTDRecord.order_id)
+        db.query(MTDRecord.id, MTDRecord.order_id, MTDRecord.completed_at)
         .filter(or_(MTDRecord.id.in_(ids), MTDRecord.order_id.in_(ids)))
         .all()
     )
@@ -393,6 +417,22 @@ def _bulk_delete_mtd_rows(db: Session, ids: list[uuid.UUID]) -> int:
 
     mtd_ids = [row.id for row in rows]
     order_ids = [row.order_id for row in rows if row.order_id]
+    order_meta = {
+        o.id: o
+        for o in db.query(Order.id, Order.assigned_producer_id, Order.assigned_producer, Order.mix_end_date)
+        .filter(Order.id.in_(order_ids))
+        .all()
+    } if order_ids else {}
+    for row in rows:
+        order = order_meta.get(row.order_id)
+        mark_statement_month_stale(
+            db,
+            entry_id=str(row.id),
+            action="delete",
+            when=row.completed_at or (order.mix_end_date if order else None),
+            producer_id=order.assigned_producer_id if order else None,
+            producer_key=order.assigned_producer if order else None,
+        )
 
     db.query(PayrollAddon).filter(PayrollAddon.mtd_id.in_(mtd_ids)).delete(
         synchronize_session=False

@@ -1,4 +1,5 @@
 import os
+import re
 from typing import List
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -43,6 +44,22 @@ class Settings(BaseSettings):
     GOOGLE_CLIENT_SECRET: str = ""
     GOOGLE_REDIRECT_URI: str = "http://localhost:8001/api/pilot2/inboxes/oauth/callback"
     FRONTEND_URL: str = "http://localhost:3000"
+
+    # Supabase Storage for emailed statement files (private bucket, signed links).
+    SUPABASE_PROJECT_URL: str = ""
+    SUPABASE_SECRET_KEY: str = ""
+    STATEMENT_FILES_BUCKET: str = "statement-files"
+    STATEMENT_LINK_TTL_DAYS: int = 30
+    # Shared secret for Vercel Cron / external schedulers (month-start + nightly).
+    # Falls back to CRON_SECRET (Vercel’s default cron bearer).
+    STATEMENT_CRON_SECRET: str = ""
+    CRON_SECRET: str = ""
+    # Zip a single-month Excel when larger than this (bytes).
+    STATEMENT_ZIP_THRESHOLD_BYTES: int = 1_048_576
+    # Keep month cache files for this many calendar months (older deleted by retention).
+    STATEMENT_MONTH_RETENTION_MONTHS: int = 18
+    # Drop assemble / Send-Download zips older than this (days).
+    STATEMENT_ASSEMBLE_MAX_AGE_DAYS: int = 35
 
     model_config = SettingsConfigDict(
         env_file=[
@@ -138,5 +155,26 @@ class Settings(BaseSettings):
             )
 
         return url
+
+    def get_supabase_url(self) -> str:
+        url = (
+            self.SUPABASE_PROJECT_URL
+            or os.getenv("SUPABASE_URL", "")
+            or os.getenv("NEXT_PUBLIC_SUPABASE_URL", "")
+        ).strip()
+        if url:
+            return url.rstrip("/")
+        # Same project as the database: derive https://<ref>.supabase.co.
+        match = re.search(
+            r"(?:postgres\.|db\.)([a-z0-9]{20})(?:[:@.])",
+            self.DATABASE_URL or self.SUPABASE_DIRECT_CONNECTION_STRING or "",
+        )
+        return f"https://{match.group(1)}.supabase.co" if match else ""
+
+    def get_supabase_secret_key(self) -> str:
+        return (
+            self.SUPABASE_SECRET_KEY
+            or os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+        ).strip()
 
 settings = Settings()

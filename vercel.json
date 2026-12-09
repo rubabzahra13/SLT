@@ -1,6 +1,20 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "regions": ["syd1"],
+  "crons": [
+    {
+      "path": "/api/statement-prebuild/nightly",
+      "schedule": "0 8 * * *"
+    },
+    {
+      "path": "/api/statement-prebuild/month-start",
+      "schedule": "15 9 1 * *"
+    },
+    {
+      "path": "/api/statement-prebuild/retention",
+      "schedule": "30 10 * * 0"
+    }
+  ],
   "services": {
     "web": {
       "root": "frontend",

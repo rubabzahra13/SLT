@@ -19,8 +19,25 @@ from app.schemas.payroll_addon import (
     PayrollAddonUpdate,
 )
 from app.services.rush_fee import RushFeeValidationError, apply_rush_fee_fields
+from app.services.statement_invalidation import mark_statement_month_stale
 
 router = APIRouter()
+
+
+def _invalidate_statement_for_addon(db: Session, addon: PayrollAddon, action: str) -> None:
+    when = addon.created_at
+    if addon.mtd_id:
+        mtd = db.query(MTDRecord).filter(MTDRecord.id == addon.mtd_id).first()
+        if mtd and mtd.completed_at:
+            when = mtd.completed_at
+    mark_statement_month_stale(
+        db,
+        entry_id=str(addon.id),
+        action=action,
+        when=when,
+        producer_id=addon.producer_id,
+        producer_key=addon.producer_initials,
+    )
 
 _ROW_LINKED_TYPES = ("rush_fee", "misc_adjustment")
 _ADDON_TYPES = frozenset({"voiceover", "rush_fee", "misc_adjustment"})
@@ -251,6 +268,8 @@ def create_payroll_addon(
 
     addon = PayrollAddon(**data)
     db.add(addon)
+    db.flush()
+    _invalidate_statement_for_addon(db, addon, "create")
     db.commit()
     db.refresh(addon)
     return addon
@@ -317,6 +336,7 @@ def update_payroll_addon(
     addon.compensation_rate = normalized["compensation_rate"]
     addon.compensation_overridden = normalized["compensation_overridden"]
 
+    _invalidate_statement_for_addon(db, addon, "update")
     db.commit()
     db.refresh(addon)
     return addon
@@ -334,5 +354,6 @@ def delete_payroll_addon(
         addon, allow_missing=allow_missing, detail="Payroll add-on not found"
     ):
         return None
+    _invalidate_statement_for_addon(db, addon, "delete")
     db.delete(addon)
     db.commit()

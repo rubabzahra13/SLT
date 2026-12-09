@@ -40,7 +40,8 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(href);
+  // Revoking synchronously can cancel large downloads in Safari / Firefox.
+  window.setTimeout(() => URL.revokeObjectURL(href), 30_000);
 }
 
 /** Dated filename helper for client-side exports. */

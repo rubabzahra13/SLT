@@ -181,6 +181,39 @@ export function buildPayrollMailDraft(
 /** Full line-item table stays in the Excel attachment past this size. */
 export const PAYROLL_MAIL_INLINE_ROW_CAP = 25;
 
+/** Link emails + in-app previews show this many rows; the file has the rest. */
+export const MAIL_TEASER_ROW_CAP = 5;
+
+/** Signed Storage link that replaces the attachment. */
+export type PayrollMailDownload = {
+  url: string;
+  filename: string;
+  expiresAt?: string | null;
+};
+
+function formatLinkExpiry(expiresAt?: string | null): string {
+  if (!expiresAt) return "";
+  const date = new Date(expiresAt);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function rowsAsPlainText(rows: ProducerFacingPayrollRow[]): string {
+  const columns = producerStatementColumnsForRows(rows);
+  return rows
+    .map((row, index) => {
+      const fields = columns.map(
+        (column) => `${column.label}: ${cellValue(row, column.key)}`
+      );
+      return [`Mix ${index + 1}`, ...fields].join("\n");
+    })
+    .join("\n\n");
+}
+
 export function renderPayrollRowsPlainText(
   rows: ProducerFacingPayrollRow[]
 ): string {
@@ -193,32 +226,74 @@ export function renderPayrollRowsPlainText(
     return `This statement has ${rows.length} line items. Open the attached Excel file for the full breakdown.`;
   }
 
-  const columns = producerStatementColumnsForRows(rows);
-  return rows
-    .map((row, index) => {
-      const fields = columns.map(
-        (column) => `${column.label}: ${cellValue(row, column.key)}`
+  return rowsAsPlainText(rows);
+}
+
+function renderDownloadPlainText(
+  rows: ProducerFacingPayrollRow[],
+  download: PayrollMailDownload
+): string {
+  const teaser = rows.slice(0, MAIL_TEASER_ROW_CAP);
+  const lines: string[] = [];
+  if (rows.length === 0) {
+    lines.push("No completed mixes in this pay period.");
+  } else {
+    lines.push(rowsAsPlainText(teaser));
+    if (rows.length > teaser.length) {
+      lines.push(
+        "",
+        `Showing ${teaser.length} of ${rows.length} line items. The full statement is in the download below.`
       );
-      return [`Mix ${index + 1}`, ...fields].join("\n");
-    })
-    .join("\n\n");
+    }
+  }
+  lines.push("", `Download your full statement (${download.filename}):`, download.url);
+  const expiry = formatLinkExpiry(download.expiresAt);
+  if (expiry) lines.push(`This link works until ${expiry}.`);
+  return lines.join("\n");
 }
 
 export function renderPayrollMailPlainText(
   draft: PayrollMailDraft,
-  rows: ProducerFacingPayrollRow[]
+  rows: ProducerFacingPayrollRow[],
+  download?: PayrollMailDownload | null
 ): string {
   return [
     draft.greeting,
     "",
     draft.intro,
     "",
-    renderPayrollRowsPlainText(rows),
+    download
+      ? renderDownloadPlainText(rows, download)
+      : renderPayrollRowsPlainText(rows),
     "",
     draft.footer,
     "",
     draft.signature,
   ].join("\n");
+}
+
+function renderDownloadHtml(
+  rows: ProducerFacingPayrollRow[],
+  download: PayrollMailDownload
+): string {
+  const teaser = rows.slice(0, MAIL_TEASER_ROW_CAP);
+  const note =
+    rows.length > teaser.length
+      ? `<p style="margin:-12px 0 20px;font-size:13px;line-height:1.55;color:rgba(15,20,25,0.64);">Showing <strong style="color:#0f1419;">${teaser.length} of ${rows.length}</strong> line items. The full statement is in the download below.</p>`
+      : "";
+  const expiry = formatLinkExpiry(download.expiresAt);
+  const meta = expiry
+    ? `${escapeHtml(download.filename)} · Link works until ${escapeHtml(expiry)}`
+    : escapeHtml(download.filename);
+  return `${rowsHtmlTable(teaser)}${note}
+    <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 8px;">
+      <tr>
+        <td style="border-radius:10px;background:#1f8fb3;">
+          <a href="${escapeHtml(download.url)}" style="display:inline-block;padding:12px 22px;font-size:14px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:10px;">Download full statement</a>
+        </td>
+      </tr>
+    </table>
+    <p style="margin:0 0 24px;font-size:12px;line-height:1.5;color:rgba(15,20,25,0.5);">${meta}</p>`;
 }
 
 function renderPayrollRowsHtmlTable(rows: ProducerFacingPayrollRow[]): string {
@@ -231,7 +306,10 @@ function renderPayrollRowsHtmlTable(rows: ProducerFacingPayrollRow[]): string {
       </p>
     </div>`;
   }
+  return rowsHtmlTable(rows);
+}
 
+function rowsHtmlTable(rows: ProducerFacingPayrollRow[]): string {
   const columns = producerStatementColumnsForRows(rows);
   const headerCells = columns
     .map(
@@ -273,10 +351,13 @@ function renderPayrollRowsHtmlTable(rows: ProducerFacingPayrollRow[]): string {
 
 export function renderPayrollMailHtml(
   draft: PayrollMailDraft,
-  rows: ProducerFacingPayrollRow[]
+  rows: ProducerFacingPayrollRow[],
+  download?: PayrollMailDownload | null
 ): string {
   const signatureHtml = htmlMultiline(draft.signature);
-  const tableHtml = renderPayrollRowsHtmlTable(rows);
+  const tableHtml = download
+    ? renderDownloadHtml(rows, download)
+    : renderPayrollRowsHtmlTable(rows);
 
   return `<!DOCTYPE html>
 <html lang="en">

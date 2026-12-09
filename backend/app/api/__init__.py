@@ -10,6 +10,8 @@ from app.api.mtd import router as mtd_router
 from app.api.discount_codes import router as discount_codes_router
 from app.api.pricing import router as pricing_router
 from app.api.gmail import router as gmail_router
+from app.api.statement_files import router as statement_files_router
+from app.api.statement_prebuild import router as statement_prebuild_router
 from app.api.payroll_addons import router as payroll_addons_router
 from app.api.studio_settings import router as studio_settings_router
 from app.api.bootstrap import router as bootstrap_router
@@ -42,6 +44,8 @@ api_router.include_router(catalog_pricing_router, prefix="/api", tags=["catalog_
 api_router.include_router(pricing_rules_router, prefix="/api", tags=["pricing_rules"])
 api_router.include_router(music_affiliates_router, prefix="/api", tags=["music_affiliates"])
 api_router.include_router(gmail_router, prefix="/api", tags=["gmail"])
+api_router.include_router(statement_files_router, prefix="/api", tags=["statement_files"])
+api_router.include_router(statement_prebuild_router, prefix="/api", tags=["statement_prebuild"])
 api_router.include_router(payroll_addons_router, prefix="/api", tags=["payroll_addons"])
 api_router.include_router(studio_settings_router, prefix="/api", tags=["studio_settings"])
 api_router.include_router(magento_ingest_router, prefix="/api", tags=["magento_ingest"])
