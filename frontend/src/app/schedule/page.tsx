@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { Send } from "lucide-react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { SchedulePageToolbar } from "@/components/schedule/SchedulePageToolbar";
+import { LoadError, LoadingState } from "@/components/ui/LoadingState";
 import { ScheduleSendPanel } from "@/components/schedule/ScheduleSendPanel";
 import { ScheduleSendToolbar } from "@/components/schedule/ScheduleSendToolbar";
 import { SendSchedulePeriodModal } from "@/components/schedule/SendSchedulePeriodModal";
@@ -408,22 +409,14 @@ function SchedulePageContent() {
 
       <div className="min-h-0 flex-1 overflow-auto px-2 pb-6 pt-5 lg:px-3">
         {sendActive && !sendData.summaries ? (
-          <div className="py-12 text-center text-[13px] text-brand-ink-secondary">
-            {sendData.error ? (
-              <>
-                <p>Schedules could not be loaded: {sendData.error}</p>
-                <button
-                  type="button"
-                  onClick={sendData.retry}
-                  className="mt-2 font-semibold text-brand-blue"
-                >
-                  Try again
-                </button>
-              </>
-            ) : (
-              "Loading schedules…"
-            )}
-          </div>
+          sendData.error ? (
+            <LoadError
+              message={`Schedules could not be loaded: ${sendData.error}`}
+              onRetry={sendData.retry}
+            />
+          ) : (
+            <LoadingState message="Loading schedule records…" />
+          )
         ) : sendActive && sendPeriod ? (
           <ScheduleSendPanel
             hiddenColumns={hiddenColumns}
@@ -440,6 +433,8 @@ function SchedulePageContent() {
             isProducerReady={sendData.isReady}
             producerCounts={sendData.counts}
             producerData={sendData.dataFor}
+            producerError={(name) => sendData.failed.get(name)}
+            onRetryProducer={sendData.retryProducer}
           />
         ) : view === "today" ? (
           <TeamScheduleTodayView

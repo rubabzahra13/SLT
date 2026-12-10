@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
@@ -14,6 +14,7 @@ import {
   Send,
   X,
 } from "lucide-react";
+import { LoadError, LoadingState } from "@/components/ui/LoadingState";
 import { triggerExcelDownload } from "@/lib/csv-download";
 import {
   PRODUCER_SCHEDULE_COLUMNS,
@@ -63,6 +64,8 @@ type ScheduleSendMailModalProps = {
   gmailFrom?: string | null;
   canSend: boolean;
   isSending: boolean;
+  /** e.g. "Sending emails… 3 of 12" during a bulk send. */
+  sendProgressLabel?: string | null;
   onSend: () => void;
   /**
    * Resolve schedule rows for the Excel attachment preview when the mail
@@ -387,6 +390,7 @@ export function ScheduleSendMailModal({
   gmailFrom,
   canSend,
   isSending,
+  sendProgressLabel,
   onSend,
   resolveAttachmentRows,
   hydratePreviewItem,
@@ -400,7 +404,6 @@ export function ScheduleSendMailModal({
   const [hydratedByName, setHydratedByName] = useState(
     () => new Map<string, ScheduleSendPreviewItem>()
   );
-  const [hydratingName, setHydratingName] = useState<string | null>(null);
   const [attachmentView, setAttachmentView] = useState<{
     filename: string;
     producerName: string;
@@ -418,7 +421,6 @@ export function ScheduleSendMailModal({
     setActiveIndex(0);
     setAttachmentView(null);
     setHydratedByName(new Map());
-    setHydratingName(null);
   }, [open]);
 
   useEffect(() => {
@@ -431,77 +433,64 @@ export function ScheduleSendMailModal({
   }, [open]);
 
   const stubActiveItem = items[activeIndex] ?? items[0];
+  const activeName = stubActiveItem?.producerName;
+  const stubRef = useRef(stubActiveItem);
+  stubRef.current = stubActiveItem;
+  const [errorByName, setErrorByName] = useState(
+    () => new Map<string, string>()
+  );
+  const [attempt, setAttempt] = useState(0);
 
+  // Build the shown producer's preview, loading their rows first. Keyed by
+  // name so a list refresh does not restart a load in progress.
   useEffect(() => {
-    if (!open || !stubActiveItem || !hydratePreviewItem) return;
-    const name = stubActiveItem.producerName;
-    // Live items with rows win immediately (producer finished loading).
-    if (stubActiveItem.rows.length > 0) {
-      setHydratedByName((prev) => {
-        const cur = prev.get(name);
-        if (cur && cur.rows.length >= stubActiveItem.rows.length) return prev;
-        const map = new Map(prev);
-        map.set(name, stubActiveItem);
-        return map;
-      });
-      return;
-    }
+    const stub = stubRef.current;
+    if (!open || !stub || !hydratePreviewItem) return;
+    const name = stub.producerName;
     let cancelled = false;
-    setHydratingName(name);
-    void Promise.resolve(hydratePreviewItem(stubActiveItem)).then((next) => {
-      if (cancelled) return;
-      setHydratedByName((prev) => {
-        const cur = prev.get(name);
-        // Never replace a filled preview with a late empty one.
-        if (cur && cur.rows.length > 0 && next.rows.length === 0) return prev;
-        const map = new Map(prev);
-        map.set(name, next);
-        return map;
-      });
-      setHydratingName((cur) => (cur === name ? null : cur));
+    setErrorByName((prev) => {
+      if (!prev.has(name)) return prev;
+      const map = new Map(prev);
+      map.delete(name);
+      return map;
     });
+    void (async () => {
+      try {
+        const next = await hydratePreviewItem(stub);
+        if (cancelled) return;
+        setHydratedByName((prev) => new Map(prev).set(name, next));
+      } catch (err) {
+        if (cancelled) return;
+        setErrorByName((prev) =>
+          new Map(prev).set(
+            name,
+            err instanceof Error ? err.message : "Please try again."
+          )
+        );
+      }
+    })();
     return () => {
       cancelled = true;
     };
-  }, [open, stubActiveItem, hydratePreviewItem]);
+  }, [open, activeName, hydratePreviewItem, attempt]);
 
-  const activeItem = useMemo(() => {
-    if (!stubActiveItem) return undefined;
-    const hydrated = hydratedByName.get(stubActiveItem.producerName);
-    // Prefer live stub rows once they arrive (load finished after open).
-    if (stubActiveItem.rows.length > 0) return stubActiveItem;
-    if (hydrated && hydrated.rows.length > 0) return hydrated;
-    return hydrated ?? stubActiveItem;
-  }, [stubActiveItem, hydratedByName]);
-
-  // If VIEW was opened before rows landed, refresh the sheet in place.
-  useEffect(() => {
-    if (!attachmentView || !activeItem) return;
-    if (attachmentView.producerName !== activeItem.producerName) return;
-    if (activeItem.rows.length === 0) return;
-    if (attachmentView.rows.length >= activeItem.rows.length) return;
-    setAttachmentView((prev) =>
-      prev
-        ? {
-            ...prev,
-            rows: activeItem.rows,
-          }
-        : null
-    );
-  }, [activeItem, attachmentView]);
+  const hydrated = activeName ? hydratedByName.get(activeName) : undefined;
+  const activeItem = hydrated ?? stubActiveItem;
+  /** Nothing can be sent until the preview on screen is complete. */
+  const previewReady = !hydratePreviewItem || Boolean(hydrated);
+  const previewError =
+    !previewReady && activeName ? errorByName.get(activeName) : undefined;
 
   const multiple = items.length > 1;
 
-  const itemForTab = (item: ScheduleSendPreviewItem) => {
-    if (item.rows.length > 0) return item;
-    return hydratedByName.get(item.producerName) ?? item;
-  };
+  const itemForTab = (item: ScheduleSendPreviewItem) =>
+    hydratedByName.get(item.producerName) ?? item;
 
   const sendLabel = useMemo(() => {
-    if (isSending) return "Sending…";
+    if (isSending) return sendProgressLabel || "Sending emails…";
     if (multiple) return `Send ${items.length} separate emails`;
     return `Send to ${activeItem?.producerName ?? "editor"}`;
-  }, [isSending, multiple, items.length, activeItem?.producerName]);
+  }, [isSending, sendProgressLabel, multiple, items.length, activeItem?.producerName]);
 
   if (!mounted || !open || items.length === 0) return null;
 
@@ -607,7 +596,22 @@ export function ScheduleSendMailModal({
                 </div>
               ) : null}
 
-              {activeItem ? (
+              {previewError ? (
+                <LoadError
+                  className="min-h-[320px] py-12"
+                  message={`The preview could not be loaded: ${previewError}`}
+                  onRetry={() => setAttempt((n) => n + 1)}
+                />
+              ) : !previewReady ? (
+                <LoadingState
+                  className="min-h-[320px] py-12"
+                  message={
+                    multiple
+                      ? "Loading producer schedules…"
+                      : "Loading producer schedule…"
+                  }
+                />
+              ) : activeItem ? (
                 <ScheduleMailPreview
                   draft={activeItem.draft}
                   rows={activeItem.rows}
@@ -636,16 +640,8 @@ export function ScheduleSendMailModal({
                   }}
                 />
               ) : null}
-              {hydratingName === activeItem?.producerName &&
-              (activeItem?.rows.length ?? 0) === 0 ? (
-                <p className="mt-3 text-center text-[12px] text-brand-ink-tertiary">
-                  Loading schedule…
-                </p>
-              ) : null}
               {attachmentLoading ? (
-                <p className="mt-2 text-center text-[12px] text-brand-ink-tertiary">
-                  Preparing attachment…
-                </p>
+                <LoadingState className="mt-2" message="Preparing attachment…" />
               ) : null}
             </>
           )}
@@ -666,7 +662,7 @@ export function ScheduleSendMailModal({
                 <button
                   type="button"
                   onClick={onSend}
-                  disabled={!canSend || isSending}
+                  disabled={!canSend || isSending || !previewReady}
                   className="inline-flex items-center justify-center gap-2 border-b border-black/[0.08] py-3.5 text-[15px] font-semibold text-brand-signature transition hover:bg-brand-signature/8 disabled:cursor-not-allowed disabled:text-brand-ink-tertiary disabled:hover:bg-transparent"
                 >
                   {isSending ? (
@@ -674,7 +670,9 @@ export function ScheduleSendMailModal({
                   ) : (
                     <Send className="h-4 w-4" />
                   )}
-                  {sendLabel}
+                  {!isSending && !previewReady && !previewError
+                    ? "Loading preview…"
+                    : sendLabel}
                 </button>
                 <button
                   type="button"

@@ -28,6 +28,7 @@ import { ReturnNavBanner } from "@/components/layout/ReturnNavBanner";
 import { MTDPageToolbar } from "@/components/mtd/MTDPageToolbar";
 import { OrderFormFilters } from "@/components/orders/OrderFormFilters";
 import { PayrollSendPanel } from "@/components/payroll/PayrollSendPanel";
+import { LoadError, LoadingState } from "@/components/ui/LoadingState";
 import { PayrollSendToolbar } from "@/components/payroll/PayrollSendToolbar";
 import { useSendProducerData } from "@/hooks/useSendProducerData";
 import {
@@ -1881,6 +1882,40 @@ export default function PayrollPage() {
   }, [sendOrders]);
   const sendPayrollAddons = payrollAddons;
 
+  // Statements must not be previewed or sent before rush, misc and voiceover
+  // lines are in, or they would go out short.
+  const [sendExtras, setSendExtras] = useState<"loading" | "ready" | "error">(
+    "loading"
+  );
+  const [sendExtrasAttempt, setSendExtrasAttempt] = useState(0);
+  useEffect(() => {
+    if (pageTab !== "send") {
+      setSendExtras("loading");
+      return;
+    }
+    let cancelled = false;
+    setSendExtras("loading");
+    Promise.all([
+      ensurePayrollLinkedAddonsLoaded(),
+      ensureVoiceoverAddonsLoaded(),
+    ]).then(
+      () => {
+        if (!cancelled) setSendExtras("ready");
+      },
+      () => {
+        if (!cancelled) setSendExtras("error");
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    pageTab,
+    sendExtrasAttempt,
+    ensurePayrollLinkedAddonsLoaded,
+    ensureVoiceoverAddonsLoaded,
+  ]);
+
   const [hiddenStatementColumns, setHiddenStatementColumns] = useState<
     string[]
   >([]);
@@ -3204,23 +3239,20 @@ export default function PayrollPage() {
             onAdd={addPayrollAddon}
             onDelete={handleDeleteAddon}
           />
-        ) : sendPeriod && !sendData.summaries ? (
-          <div className="py-12 text-center text-[13px] text-brand-ink-secondary">
-            {statementError ? (
-              <>
-                <p>Statements could not be loaded: {statementError}</p>
-                <button
-                  type="button"
-                  onClick={retryStatementData}
-                  className="mt-2 font-semibold text-brand-blue"
-                >
-                  Try again
-                </button>
-              </>
-            ) : (
-              "Loading statements…"
-            )}
-          </div>
+        ) : sendPeriod && (!sendData.summaries || sendExtras !== "ready") ? (
+          statementError ? (
+            <LoadError
+              message={`Statements could not be loaded: ${statementError}`}
+              onRetry={retryStatementData}
+            />
+          ) : sendExtras === "error" ? (
+            <LoadError
+              message="Voiceovers and fees could not be loaded."
+              onRetry={() => setSendExtrasAttempt((n) => n + 1)}
+            />
+          ) : (
+            <LoadingState message="Loading statement records…" />
+          )
         ) : sendPeriod ? (
           <PayrollSendPanel
             producerNames={sendStatementProducerNames}
@@ -3237,6 +3269,9 @@ export default function PayrollPage() {
             requestProducers={sendData.requestProducers}
             isProducerReady={sendData.isReady}
             producerCounts={sendData.counts}
+            producerData={sendData.dataFor}
+            producerError={(name) => sendData.failed.get(name)}
+            onRetryProducer={sendData.retryProducer}
           />
         ) : null}
       </div>

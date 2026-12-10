@@ -1,5 +1,6 @@
 "use client";
 
+import { LoadError, LoadingState } from "@/components/ui/LoadingState";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
@@ -58,15 +59,28 @@ type ProducerSchedulePreviewProps = {
   isProducerReady?: (name: string) => boolean;
   /** Ask the page to load these producers' rows. */
   requestProducers?: (names: readonly string[]) => void;
+  /** Set when a producer's rows failed to load. */
+  producerError?: (name: string) => string | undefined;
+  onRetryProducer?: (name: string) => void;
   /** Build one producer's rows from their own data (per-producer loading). */
   buildRowsForProducer?: (name: string) => ProducerFacingScheduleRow[];
 };
 
-function ScheduleRowsLoading() {
-  return (
-    <p className="px-1 py-6 text-center text-[12px] text-brand-ink-tertiary">
-      Loading schedule…
-    </p>
+function ScheduleRowsLoading({
+  error,
+  onRetry,
+}: {
+  error?: string;
+  onRetry?: () => void;
+}) {
+  return error ? (
+    <LoadError
+      className="py-8"
+      message={`This schedule could not be loaded: ${error}`}
+      onRetry={onRetry}
+    />
+  ) : (
+    <LoadingState className="py-8" message="Loading producer schedule…" />
   );
 }
 
@@ -232,6 +246,8 @@ export function ProducerSchedulePreview({
   hiddenColumns = NO_HIDDEN_COLUMNS,
   isProducerReady,
   requestProducers,
+  producerError,
+  onRetryProducer,
   buildRowsForProducer,
 }: ProducerSchedulePreviewProps) {
   const ready = useCallback(
@@ -240,6 +256,8 @@ export function ProducerSchedulePreview({
   );
   const [activeTabProducer, setActiveTabProducer] = useState<string>("");
   const [sidebarSearch, setSidebarSearch] = useState("");
+  /** Which page of cards the open/closed state was set for. */
+  const [collapsedFor, setCollapsedFor] = useState<string | null>(null);
   const [collapsedProducers, setCollapsedProducers] = useState<Set<string>>(
     () => new Set()
   );
@@ -387,6 +405,7 @@ export function ProducerSchedulePreview({
       ? pagedProducerNamesKey.split("|").filter(Boolean)
       : [];
     setCollapsedProducers(new Set(names.slice(1)));
+    setCollapsedFor(pagedProducerNamesKey);
   }, [embedded, sendLayout, pagedProducerNamesKey]);
 
   const loadRowsForNames = useCallback(
@@ -427,7 +446,11 @@ export function ProducerSchedulePreview({
 
   useEffect(() => {
     if (!deferRows || sendLayout !== "together") return;
-    const expanded = activeProducersInSchedule.filter(
+    // Until the default is applied every card looks open, which would load
+    // every producer at once.
+    if (embedded && collapsedFor !== pagedProducerNamesKey) return;
+    // This page only: cards on other pages are not on screen.
+    const expanded = pagedProducerNames.filter(
       (name) => !collapsedProducers.has(name)
     );
     if (expanded.length === 0) {
@@ -442,6 +465,9 @@ export function ProducerSchedulePreview({
     producerNamesKey,
     collapsedProducers,
     loadRowsForNames,
+    embedded,
+    collapsedFor,
+    pagedProducerNamesKey,
   ]);
 
   const toggleProducerCollapsed = (name: string) => {
@@ -814,7 +840,9 @@ export function ProducerSchedulePreview({
                               {deferred
                                 ? isCollapsed
                                   ? "Expand to load schedule"
-                                  : "Loading schedule…"
+                                  : producerError?.(name) && !ready(name)
+                                    ? "Schedule not loaded"
+                                    : "Loading schedule…"
                                 : `${mixCount} mix${mixCount === 1 ? "" : "es"}`}
                             </p>
                           </div>
@@ -837,7 +865,10 @@ export function ProducerSchedulePreview({
                               hiddenColumns={hiddenColumns}
                             />
                           ) : (
-                            <ScheduleRowsLoading />
+                            <ScheduleRowsLoading
+                              error={producerError?.(name)}
+                              onRetry={() => onRetryProducer?.(name)}
+                            />
                           )}
                           {onSendToProducer ? (
                             <div className="mt-3 flex justify-end">
@@ -892,7 +923,10 @@ export function ProducerSchedulePreview({
                   hiddenColumns={hiddenColumns}
                 />
               ) : (
-                <ScheduleRowsLoading />
+                <ScheduleRowsLoading
+                  error={producerError?.(currentProducerToView)}
+                  onRetry={() => onRetryProducer?.(currentProducerToView)}
+                />
               )}
               {embedded && onSendToProducer && currentProducerToView ? (
                 <div className="flex justify-end">

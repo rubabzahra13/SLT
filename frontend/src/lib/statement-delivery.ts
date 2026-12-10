@@ -155,3 +155,22 @@ export function triggerStatementFileDownload(file: {
     file.filename
   );
 }
+
+/**
+ * Resolves once the screen has painted, so a spinner is visible before heavy
+ * work starts. The timeout covers hidden tabs, where no frame is drawn.
+ */
+export function waitForPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => setTimeout(resolve, 0);
+    if (typeof requestAnimationFrame !== "function") {
+      done();
+      return;
+    }
+    const fallback = setTimeout(resolve, 100);
+    requestAnimationFrame(() => {
+      clearTimeout(fallback);
+      done();
+    });
+  });
+}

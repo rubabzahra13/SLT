@@ -135,6 +135,8 @@ export function useSendProducerData(
   const retryProducer = useCallback(
     (name: string) => {
       failedRef.current.delete(name);
+      // Back to the spinner while the retry runs.
+      setVersion((v) => v + 1);
       void loadProducer(name).catch(() => {});
     },
     [loadProducer]

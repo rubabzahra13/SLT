@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
@@ -14,6 +14,7 @@ import {
   Send,
   X,
 } from "lucide-react";
+import { LoadError, LoadingState } from "@/components/ui/LoadingState";
 import {
   type ProducerFacingPayrollRow,
 } from "@/lib/export-csv";
@@ -59,7 +60,7 @@ type PayrollSendMailModalProps = {
   ) => ProducerFacingPayrollRow[];
   hydratePreviewItem?: (
     item: PayrollSendPreviewItem
-  ) => PayrollSendPreviewItem;
+  ) => PayrollSendPreviewItem | Promise<PayrollSendPreviewItem>;
   sendError?: string | null;
   sent?: boolean;
   sentSummary?: string | null;
@@ -407,7 +408,7 @@ export function PayrollSendMailModal({
       setAttachmentView(null);
       setHydratedByName(new Map());
     }
-  }, [open, items]);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -419,23 +420,54 @@ export function PayrollSendMailModal({
   }, [open]);
 
   const stubActiveItem = items[activeIndex] ?? items[0];
+  const activeName = stubActiveItem?.producerName;
+  const stubRef = useRef(stubActiveItem);
+  stubRef.current = stubActiveItem;
+  const [errorByName, setErrorByName] = useState(
+    () => new Map<string, string>()
+  );
+  const [attempt, setAttempt] = useState(0);
 
+  // Build the shown producer's preview, loading their rows first. Keyed by
+  // name so a list refresh does not restart a load in progress.
   useEffect(() => {
-    if (!open || !stubActiveItem || !hydratePreviewItem) return;
-    if (stubActiveItem.rows.length > 0) return;
-    const name = stubActiveItem.producerName;
-    setHydratedByName((prev) => {
-      if (prev.has(name)) return prev;
-      const next = hydratePreviewItem(stubActiveItem);
+    const stub = stubRef.current;
+    if (!open || !stub || !hydratePreviewItem) return;
+    const name = stub.producerName;
+    let cancelled = false;
+    setErrorByName((prev) => {
+      if (!prev.has(name)) return prev;
       const map = new Map(prev);
-      map.set(name, next);
+      map.delete(name);
       return map;
     });
-  }, [open, stubActiveItem, hydratePreviewItem]);
+    void (async () => {
+      try {
+        const next = await hydratePreviewItem(stub);
+        if (cancelled) return;
+        setHydratedByName((prev) => new Map(prev).set(name, next));
+      } catch (err) {
+        if (cancelled) return;
+        setErrorByName((prev) =>
+          new Map(prev).set(
+            name,
+            err instanceof Error ? err.message : "Please try again."
+          )
+        );
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, activeName, hydratePreviewItem, attempt]);
 
-  const activeItem = stubActiveItem
-    ? hydratedByName.get(stubActiveItem.producerName) ?? stubActiveItem
-    : undefined;
+  const hydrated = activeName ? hydratedByName.get(activeName) : undefined;
+  const activeItem = hydrated ?? stubActiveItem;
+  /** Nothing can be sent until the preview on screen is complete. */
+  const previewReady = !hydratePreviewItem || Boolean(hydrated);
+  const previewError =
+    !previewReady && activeName ? errorByName.get(activeName) : undefined;
+
   const multiple = items.length > 1;
 
   const itemForTab = (item: PayrollSendPreviewItem) =>
@@ -551,7 +583,22 @@ export function PayrollSendMailModal({
                 </div>
               ) : null}
 
-              {activeItem ? (
+              {previewError ? (
+                <LoadError
+                  className="min-h-[320px] py-12"
+                  message={`The preview could not be loaded: ${previewError}`}
+                  onRetry={() => setAttempt((n) => n + 1)}
+                />
+              ) : !previewReady ? (
+                <LoadingState
+                  className="min-h-[320px] py-12"
+                  message={
+                    multiple
+                      ? "Loading producer statements…"
+                      : "Loading producer statement…"
+                  }
+                />
+              ) : activeItem ? (
                 <PayrollMailPreview
                   draft={activeItem.draft}
                   rows={activeItem.rows}
@@ -588,7 +635,7 @@ export function PayrollSendMailModal({
                 <button
                   type="button"
                   onClick={onSend}
-                  disabled={!canSend || isSending}
+                  disabled={!canSend || isSending || !previewReady}
                   className="inline-flex items-center justify-center gap-2 border-b border-black/[0.08] py-3.5 text-[15px] font-semibold text-brand-signature transition hover:bg-brand-signature/8 disabled:cursor-not-allowed disabled:text-brand-ink-tertiary disabled:hover:bg-transparent"
                 >
                   {isSending ? (
@@ -596,7 +643,9 @@ export function PayrollSendMailModal({
                   ) : (
                     <Send className="h-4 w-4" />
                   )}
-                  {sendLabel}
+                  {!isSending && !previewReady && !previewError
+                    ? "Loading preview…"
+                    : sendLabel}
                 </button>
                 <button
                   type="button"

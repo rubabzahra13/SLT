@@ -18,6 +18,7 @@ import { todayIso } from "@/lib/date-filters";
 import {
   StatementZipBundle,
   triggerStatementFileDownload,
+  waitForPaint,
   yieldToBrowser,
   ZIP_MIME,
 } from "@/lib/statement-delivery";
@@ -75,6 +76,8 @@ type ScheduleSendPanelProps = {
   producerCounts?: Map<string, number>;
   /** One producer's loaded rows. Rows are built from these alone. */
   producerData?: (name: string) => { records: MTDRecord[]; orders: Order[] } | undefined;
+  producerError?: (name: string) => string | undefined;
+  onRetryProducer?: (name: string) => void;
 };
 
 type SendFeedback = {
@@ -138,6 +141,8 @@ export function ScheduleSendPanel({
   isProducerReady,
   producerCounts,
   producerData,
+  producerError,
+  onRetryProducer,
 }: ScheduleSendPanelProps) {
   const filterPeriod = sendPeriod.range;
   const { token, isViewOnly } = useAuth();
@@ -155,6 +160,17 @@ export function ScheduleSendPanel({
   const [sendError, setSendError] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
   const [sentSummary, setSentSummary] = useState<string | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
+  const [sendProgress, setSendProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
+  // Set at once on click, before the disabled button re-renders.
+  const downloadingRef = useRef(false);
+  const sendingRef = useRef(false);
 
   const viewingAll = selectedSendEditor === "all";
   const sendLayout = viewingAll ? "together" : "separate";
@@ -275,13 +291,19 @@ export function ScheduleSendPanel({
     ]
   );
 
+  // Through a ref: it changes whenever loaded data does, and the preview
+  // loader below must not restart (after a failure, endlessly) when it does.
+  const getRowsRef = useRef(getRowsForProducer);
+  getRowsRef.current = getRowsForProducer;
+
   /** Every row of one producer, loading them first when needed. */
   const fetchRowsForProducer = useCallback(
     async (name: string): Promise<ProducerFacingScheduleRow[]> => {
-      if (!loadProducer) return getRowsForProducer(name);
+      if (!loadProducer) return getRowsRef.current(name);
       const data = await loadProducer(name);
       let rows = builtRows.get(data);
       if (!rows) {
+        await waitForPaint();
         rows = getProducerFacingScheduleRows(
           data.records,
           data.orders,
@@ -293,7 +315,7 @@ export function ScheduleSendPanel({
       }
       return rows;
     },
-    [loadProducer, getRowsForProducer, builtRows, producers, filterPeriod]
+    [loadProducer, builtRows, producers, filterPeriod]
   );
 
   // Parent already scoped names to the period; deferral skips N× row builds.
@@ -345,14 +367,17 @@ export function ScheduleSendPanel({
       const producer = resolveSendProducer(producerName, producers);
       if (!producer) return [];
 
-      const ready = !isProducerReady || isProducerReady(producerName);
-      const rows = leanPreview || !ready ? [] : getRowsForProducer(producerName);
+      // Loaded a producer at a time: the modal builds the rows of the one it
+      // shows, so opening it never waits on every producer.
+      const data = producerData?.(producerName);
+      const built = data ? builtRows.get(data) : undefined;
+      const rows =
+        loadProducer || leanPreview ? [] : getRowsForProducer(producerName);
       // Tab badge may use the summary count; email copy waits for real rows so
       // a late load cannot leave a huge stale mix count with an empty table.
-      const mixCount =
-        rows.length > 0
-          ? rows.length
-          : producerCounts?.get(producerName) ?? 0;
+      const mixCount = loadProducer
+        ? built?.length ?? producerCounts?.get(producerName) ?? 0
+        : rows.length;
       const draft = buildScheduleMailDraft(
         producer,
         rows.length,
@@ -376,7 +401,9 @@ export function ScheduleSendPanel({
     getRowsForProducer,
     buildEagerly,
     mailModalOpen,
-    isProducerReady,
+    loadProducer,
+    producerData,
+    builtRows,
     producerCounts,
     categoryLabel,
     emailTemplates.producer_schedule,
@@ -403,10 +430,10 @@ export function ScheduleSendPanel({
   /** Fill real rows + mix-count copy for the editor currently shown in the mail modal. */
   const hydratePreviewItem = useCallback(
     async (item: ScheduleSendPreviewItem): Promise<ScheduleSendPreviewItem> => {
-      if (item.rows.length > 0 && item.mixCount > 0) return item;
       const producer = resolveSendProducer(item.producerName, producers);
       if (!producer) return item;
       // Wait for the producer load so late data still fills the preview.
+      await waitForPaint();
       const rows = await fetchRowsForProducer(item.producerName);
       return {
         ...item,
@@ -437,8 +464,13 @@ export function ScheduleSendPanel({
         return;
       }
 
+      if (downloadingRef.current) return;
+      downloadingRef.current = true;
       setIsDownloading(true);
+      setFeedback(null);
+      setDownloadProgress({ done: 0, total: targets.length });
       try {
+        await waitForPaint();
         const fileFor = async (name: string) => ({
           filename: datedExcelFilename(`Schedule_${name.replace(/\s+/g, "_")}`),
           bytes: generateScheduleExcelAttachment(
@@ -453,9 +485,10 @@ export function ScheduleSendPanel({
         }
         // One .zip: browsers drop some of many separate downloads in a row.
         const bundle = new StatementZipBundle();
-        for (const name of targets) {
+        for (const [index, name] of targets.entries()) {
           const file = await fileFor(name);
           await bundle.add(file.filename, file.bytes);
+          setDownloadProgress({ done: index + 1, total: targets.length });
           await yieldToBrowser();
         }
         triggerStatementFileDownload({
@@ -469,6 +502,8 @@ export function ScheduleSendPanel({
           message: `Download failed: ${err instanceof Error ? err.message : "please try again."}`,
         });
       } finally {
+        downloadingRef.current = false;
+        setDownloadProgress(null);
         setIsDownloading(false);
       }
     },
@@ -586,7 +621,8 @@ export function ScheduleSendPanel({
 
   const handleSendTargets = useCallback(
     async (targets: string[]) => {
-      if (!canSend || targets.length === 0) return;
+      if (!canSend || targets.length === 0 || sendingRef.current) return;
+      sendingRef.current = true;
 
       setIsSending(true);
       setSendError(null);
@@ -597,6 +633,7 @@ export function ScheduleSendPanel({
 
       for (let i = 0; i < targets.length; i += 1) {
         const targetName = targets[i];
+        setSendProgress({ done: i, total: targets.length });
         try {
           await sendScheduleToProducer(targetName);
           sentNames.push(targetName);
@@ -631,7 +668,9 @@ export function ScheduleSendPanel({
         setSentSummary(`Sent ${sentNames.length} of ${targets.length} schedules.`);
       }
 
+      setSendProgress(null);
       setIsSending(false);
+      sendingRef.current = false;
     },
     [canSend, sendScheduleToProducer]
   );
@@ -685,9 +724,22 @@ export function ScheduleSendPanel({
 
   const sendDisabledReason = isViewOnly
     ? "View-only users cannot send email"
-    : !gmailConnected
-      ? "Connect Gmail in Settings first"
-      : undefined;
+    : loadingGmail
+      ? "Checking the Gmail connection…"
+      : !gmailConnected
+        ? "Connect Gmail in Settings first"
+        : undefined;
+
+  const downloadBusyLabel =
+    downloadProgress && downloadProgress.total > 1
+      ? `Preparing Excel files… ${downloadProgress.done}/${downloadProgress.total}`
+      : "Preparing Excel file…";
+  const sendProgressLabel =
+    sendProgress && sendProgress.total > 1
+      ? `Sending emails… ${sendProgress.done + 1} of ${sendProgress.total}`
+      : sendProgress
+        ? "Sending email…"
+        : null;
 
   const downloadLabel = viewingAll ? "Download all" : "Download";
   const sendLabel = viewingAll ? "Send all" : "Send";
@@ -721,8 +773,10 @@ export function ScheduleSendPanel({
                   ) : (
                     <Download className="h-3.5 w-3.5 text-brand-orange" strokeWidth={2} />
                   )}
-                  {isDownloading ? "Downloading…" : downloadLabel}
-                  <span className="tabular-nums text-brand-ink-tertiary">({targetCount})</span>
+                  {isDownloading ? downloadBusyLabel : downloadLabel}
+                  {isDownloading ? null : (
+                    <span className="tabular-nums text-brand-ink-tertiary">({targetCount})</span>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -742,12 +796,12 @@ export function ScheduleSendPanel({
                       : "cursor-not-allowed bg-brand-signature/45 text-white/90"
                   )}
                 >
-                  {isSending ? (
+                  {isSending || loadingGmail ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
                   ) : (
                     <Send className="h-3.5 w-3.5" strokeWidth={2} />
                   )}
-                  {sendLabel}
+                  {sendProgressLabel ?? sendLabel}
                   <span
                     className={clsx(
                       "tabular-nums",
@@ -848,16 +902,12 @@ export function ScheduleSendPanel({
               filterPeriod={filterPeriod}
               sortBy={sortBy}
               deferRows={!buildEagerly}
+              producerError={producerError}
+              onRetryProducer={onRetryProducer}
               onSendToProducer={(name) => openSendModalFor([name])}
-              canSendToProducer={canSend}
+              canSendToProducer={canSend && !isDownloading}
               isSending={isSending}
-              sendDisabledReason={
-                isViewOnly
-                  ? "View-only users cannot send email"
-                  : !gmailConnected
-                    ? "Connect Gmail in Settings first"
-                    : undefined
-              }
+              sendDisabledReason={sendDisabledReason}
             />
           ) : (
             <div className="flex items-start gap-2.5 rounded-xl border border-brand-warning/25 bg-brand-warning/8 px-3.5 py-3">
@@ -899,6 +949,7 @@ export function ScheduleSendPanel({
         gmailFrom={gmailFrom}
         canSend={canSend && sendableProducerNames.length > 0}
         isSending={isSending}
+        sendProgressLabel={sendProgressLabel}
         onSend={handleConfirmSend}
         resolveAttachmentRows={resolveAttachmentRows}
         hydratePreviewItem={hydratePreviewItem}

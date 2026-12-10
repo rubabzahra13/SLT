@@ -59,6 +59,7 @@ import {
   statementPeriodFileSlug,
   statementPeriodKey,
   triggerStatementFileDownload,
+  waitForPaint,
   yieldToBrowser,
   ZIP_MIME,
 } from "@/lib/statement-delivery";
@@ -87,6 +88,12 @@ type PayrollSendPanelProps = {
   isProducerReady?: (name: string) => boolean;
   /** Approximate row counts per producer, shown until their rows load. */
   producerCounts?: Map<string, number>;
+  /** One producer's loaded rows; the same object until they reload. */
+  producerData?: (
+    name: string
+  ) => { records: MTDRecord[]; orders: Order[] } | undefined;
+  producerError?: (name: string) => string | undefined;
+  onRetryProducer?: (name: string) => void;
 };
 
 type SendFeedback = {
@@ -165,6 +172,9 @@ export function PayrollSendPanel({
   requestProducers,
   isProducerReady,
   producerCounts,
+  producerData,
+  producerError,
+  onRetryProducer,
 }: PayrollSendPanelProps) {
   const { token, isViewOnly, user } = useAuth();
   const { emailTemplates } = useAppEmailTemplates();
@@ -185,6 +195,9 @@ export function PayrollSendPanel({
   const [sendProgress, setSendProgress] = useState<BatchProgress | null>(null);
   /** Server answered "no Storage keys" this batch: skip re-asking per producer. */
   const storageUnavailableRef = useRef(false);
+  // Set at once on click, before the disabled button re-renders.
+  const downloadingRef = useRef(false);
+  const sendingRef = useRef(false);
 
   const periodLabel = useMemo(() => sendPeriodLabel(sendPeriod), [sendPeriod]);
   const periodKey = useMemo(() => statementPeriodKey(sendPeriod), [sendPeriod]);
@@ -319,21 +332,60 @@ export function PayrollSendPanel({
     ]
   );
 
+  // Built rows per loaded producer, so a preview or file is built once.
+  const builtRows = useMemo(
+    () => new WeakMap<object, Map<string, ProducerFacingPayrollRow[]>>(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- rebuild on scope change
+    [producers, filterPeriods, payrollAddons]
+  );
+
+  /** Rows already built for a producer; never builds. */
+  const peekRows = useCallback(
+    (name: string) => {
+      const data = producerData?.(name);
+      return data ? builtRows.get(data)?.get(name) : undefined;
+    },
+    [producerData, builtRows]
+  );
+
+  // Through a ref: it changes whenever loaded data does, and the preview
+  // loader below must not restart (after a failure, endlessly) when it does.
+  const getRowsRef = useRef(getRowsForProducer);
+  getRowsRef.current = getRowsForProducer;
+
   /** Every row of one producer, loading them first when needed. */
   const fetchRowsForProducer = useCallback(
     async (name: string): Promise<ProducerFacingPayrollRow[]> => {
-      if (!loadProducer) return getRowsForProducer(name);
+      if (!loadProducer) return getRowsRef.current(name);
       const data = await loadProducer(name);
-      return getProducerFacingPayrollRows(
-        data.records,
-        data.orders,
-        producers,
-        name,
-        filterPeriods,
-        payrollAddons
-      );
+      // Keyed by name too: producers with no mixes share one empty object.
+      let byName = builtRows.get(data);
+      if (!byName) {
+        byName = new Map();
+        builtRows.set(data, byName);
+      }
+      let rows = byName.get(name);
+      if (!rows) {
+        await waitForPaint();
+        rows = getProducerFacingPayrollRows(
+          data.records,
+          data.orders,
+          producers,
+          name,
+          filterPeriods,
+          payrollAddons
+        );
+        byName.set(name, rows);
+      }
+      return rows;
     },
-    [loadProducer, getRowsForProducer, producers, filterPeriods, payrollAddons]
+    [
+      loadProducer,
+      builtRows,
+      producers,
+      filterPeriods,
+      payrollAddons,
+    ]
   );
 
   const scopedProducerNames = useMemo(() => {
@@ -379,13 +431,15 @@ export function PayrollSendPanel({
       const producer = resolveSendProducer(producerName, producers);
       if (!producer) return [];
 
-      const ready = !isProducerReady || isProducerReady(producerName);
-      const rows = leanPreview || !ready ? [] : getRowsForProducer(producerName);
-      const mixCount = ready
-        ? leanPreview
-          ? 0
-          : rows.length
-        : producerCounts?.get(producerName) ?? 0;
+      // Loaded a producer at a time: the modal builds the rows of the one it
+      // shows, so opening it never waits on every producer.
+      const rows =
+        loadProducer || leanPreview ? [] : getRowsForProducer(producerName);
+      const mixCount = loadProducer
+        ? peekRows(producerName)?.length ??
+          producerCounts?.get(producerName) ??
+          0
+        : rows.length;
       const draft = buildPayrollMailDraft(
         producer,
         mixCount,
@@ -411,7 +465,8 @@ export function PayrollSendPanel({
     getRowsForProducer,
     buildEagerly,
     mailModalOpen,
-    isProducerReady,
+    loadProducer,
+    peekRows,
     producerCounts,
     periodLabel,
     categoryLabel,
@@ -419,21 +474,17 @@ export function PayrollSendPanel({
   ]);
 
   const resolveAttachmentRows = useCallback(
-    (item: PayrollSendPreviewItem) => getRowsForProducer(item.producerName),
-    [getRowsForProducer]
+    (item: PayrollSendPreviewItem) =>
+      peekRows(item.producerName) ?? getRowsForProducer(item.producerName),
+    [peekRows, getRowsForProducer]
   );
 
   const hydratePreviewItem = useCallback(
-    (item: PayrollSendPreviewItem): PayrollSendPreviewItem => {
-      if (item.rows.length > 0) return item;
+    async (item: PayrollSendPreviewItem): Promise<PayrollSendPreviewItem> => {
       const producer = resolveSendProducer(item.producerName, producers);
       if (!producer) return item;
-      if (isProducerReady && !isProducerReady(item.producerName)) {
-        // Shown once loaded: the new rows refresh the preview items.
-        requestProducers?.([item.producerName]);
-        return item;
-      }
-      const rows = getRowsForProducer(item.producerName);
+      await waitForPaint();
+      const rows = await fetchRowsForProducer(item.producerName);
       return {
         ...item,
         rows,
@@ -450,9 +501,7 @@ export function PayrollSendPanel({
     },
     [
       producers,
-      getRowsForProducer,
-      isProducerReady,
-      requestProducers,
+      fetchRowsForProducer,
       periodLabel,
       categoryLabel,
       emailTemplates.producer_payroll,
@@ -469,12 +518,14 @@ export function PayrollSendPanel({
         return false;
       }
 
+      if (downloadingRef.current) return false;
+      downloadingRef.current = true;
       setIsDownloading(true);
       setFeedback(null);
       setDownloadProgress({ done: 0, total: targets.length });
       try {
         // Built here from the same rows the table shows, so they always match.
-        await yieldToBrowser();
+        await waitForPaint();
         const buildExcel = async (name: string) =>
           generatePayrollExcelAttachment(await fetchRowsForProducer(name), {
             producerName: name,
@@ -511,6 +562,7 @@ export function PayrollSendPanel({
         });
         return false;
       } finally {
+        downloadingRef.current = false;
         setIsDownloading(false);
         setDownloadProgress(null);
       }
@@ -689,7 +741,8 @@ export function PayrollSendPanel({
 
   const handleSendTargets = useCallback(
     async (targets: string[]) => {
-      if (!canSend || targets.length === 0) return;
+      if (!canSend || targets.length === 0 || sendingRef.current) return;
+      sendingRef.current = true;
 
       setIsSending(true);
       setSendError(null);
@@ -741,6 +794,7 @@ export function PayrollSendPanel({
       } finally {
         setSendProgress(null);
         setIsSending(false);
+        sendingRef.current = false;
       }
 
       const attachmentNote =
@@ -821,20 +875,24 @@ export function PayrollSendPanel({
 
   const sendDisabledReason = isViewOnly
     ? "View-only users cannot send email"
-    : !gmailConnected
-      ? "Connect Gmail in Settings first"
-      : undefined;
+    : loadingGmail
+      ? "Checking the Gmail connection…"
+      : !gmailConnected
+        ? "Connect Gmail in Settings first"
+        : undefined;
 
   const downloadLabel = viewingAll ? "Download all" : "Download";
   const sendLabel = viewingAll ? "Send all" : "Send";
   const downloadBusyLabel =
     downloadProgress && downloadProgress.total > 1
-      ? `Preparing ${downloadProgress.done}/${downloadProgress.total}…`
-      : "Preparing file…";
+      ? `Preparing Excel files… ${downloadProgress.done}/${downloadProgress.total}`
+      : "Preparing Excel file…";
   const sendProgressLabel =
     sendProgress && sendProgress.total > 1
-      ? `Sending ${sendProgress.done + 1} of ${sendProgress.total}…`
-      : null;
+      ? `Sending emails… ${sendProgress.done + 1} of ${sendProgress.total}`
+      : sendProgress
+        ? "Sending email…"
+        : null;
 
   return (
     <>
@@ -873,7 +931,9 @@ export function PayrollSendPanel({
                     <Download className="h-3.5 w-3.5 text-brand-orange" strokeWidth={2} />
                   )}
                   {isDownloading ? downloadBusyLabel : downloadLabel}
-                  <span className="tabular-nums text-brand-ink-tertiary">({targetCount})</span>
+                  {isDownloading ? null : (
+                    <span className="tabular-nums text-brand-ink-tertiary">({targetCount})</span>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -893,7 +953,7 @@ export function PayrollSendPanel({
                       : "cursor-not-allowed bg-brand-signature/45 text-white/90"
                   )}
                 >
-                  {isSending ? (
+                  {isSending || loadingGmail ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
                   ) : (
                     <Send className="h-3.5 w-3.5" strokeWidth={2} />
@@ -1000,15 +1060,19 @@ export function PayrollSendPanel({
               deferRows={!buildEagerly}
               isProducerReady={isProducerReady}
               requestProducers={requestProducers}
+              producerError={producerError}
+              onRetryProducer={onRetryProducer}
               onSendToProducer={(name) => openSendModalFor([name])}
-              canSendToProducer={canSend}
+              canSendToProducer={canSend && !isDownloading}
               isSending={isSending}
               sendDisabledReason={
                 isViewOnly
                   ? "View-only users cannot send email"
-                  : !gmailConnected
-                    ? "Connect Gmail in Settings first"
-                    : undefined
+                  : loadingGmail
+                    ? "Checking the Gmail connection…"
+                    : !gmailConnected
+                      ? "Connect Gmail in Settings first"
+                      : undefined
               }
             />
           ) : (

@@ -1,5 +1,6 @@
 "use client";
 
+import { LoadError, LoadingState } from "@/components/ui/LoadingState";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
 import {
@@ -81,13 +82,26 @@ type ProducerStatementPreviewProps = {
   isProducerReady?: (name: string) => boolean;
   /** Ask the page to load these producers' rows. */
   requestProducers?: (names: readonly string[]) => void;
+  /** Set when a producer's rows failed to load. */
+  producerError?: (name: string) => string | undefined;
+  onRetryProducer?: (name: string) => void;
 };
 
-function ProducerRowsLoading() {
-  return (
-    <p className="px-1 py-6 text-center text-[12px] text-brand-ink-tertiary">
-      Loading statement…
-    </p>
+function ProducerRowsLoading({
+  error,
+  onRetry,
+}: {
+  error?: string;
+  onRetry?: () => void;
+}) {
+  return error ? (
+    <LoadError
+      className="py-8"
+      message={`This statement could not be loaded: ${error}`}
+      onRetry={onRetry}
+    />
+  ) : (
+    <LoadingState className="py-8" message="Loading producer statement…" />
   );
 }
 
@@ -416,6 +430,8 @@ export function ProducerStatementPreview({
   hiddenColumns = NO_HIDDEN_COLUMNS,
   isProducerReady,
   requestProducers,
+  producerError,
+  onRetryProducer,
 }: ProducerStatementPreviewProps) {
   const ready = useCallback(
     (name: string) => !isProducerReady || isProducerReady(name),
@@ -433,6 +449,8 @@ export function ProducerStatementPreview({
   }, []);
   const [activeTabProducer, setActiveTabProducer] = useState("");
   /** null = not initialized yet; treat every card as collapsed until names settle. */
+  /** Which page of cards the open/closed state was set for. */
+  const [collapsedFor, setCollapsedFor] = useState<string | null>(null);
   const [collapsedProducers, setCollapsedProducers] = useState<Set<string> | null>(
     null
   );
@@ -633,6 +651,7 @@ export function ProducerStatementPreview({
       ? pagedProducerNamesKey.split("|").filter(Boolean)
       : [];
     setCollapsedProducers(new Set(names.slice(1)));
+    setCollapsedFor(pagedProducerNamesKey);
   }, [embedded, sendLayout, pagedProducerNamesKey]);
 
   const isProducerCollapsed = useCallback(
@@ -682,7 +701,11 @@ export function ProducerStatementPreview({
   useEffect(() => {
     if (!deferRows || sendLayout !== "together") return;
     if (collapsedProducers === null) return;
-    const expanded = activeProducersInPeriod.filter(
+    // Until the default is applied every card looks open, which would load
+    // every producer at once.
+    if (embedded && collapsedFor !== pagedProducerNamesKey) return;
+    // This page only: cards on other pages are not on screen.
+    const expanded = pagedProducerNames.filter(
       (name) => !collapsedProducers.has(name)
     );
     if (expanded.length === 0) {
@@ -702,6 +725,9 @@ export function ProducerStatementPreview({
     producerNamesKey,
     collapsedProducers,
     loadRowsForNames,
+    embedded,
+    collapsedFor,
+    pagedProducerNamesKey,
   ]);
 
   const toggleProducerCollapsed = (name: string) => {
@@ -1136,7 +1162,9 @@ export function ProducerStatementPreview({
                         {deferred
                           ? isCollapsed
                             ? "Expand to load statement"
-                            : "Loading statement…"
+                            : producerError?.(name) && !ready(name)
+                              ? "Statement not loaded"
+                              : "Loading statement…"
                           : formatMixAndVoSummary(mixCount, voiceoverCount)}
                       </p>
                     </div>
@@ -1159,7 +1187,10 @@ export function ProducerStatementPreview({
                         producerName={name}
                       />
                     ) : (
-                      <ProducerRowsLoading />
+                      <ProducerRowsLoading
+                        error={producerError?.(name)}
+                        onRetry={() => onRetryProducer?.(name)}
+                      />
                     )}
                     {onSendToProducer ? (
                       <div className="mt-2 flex items-center justify-end gap-2">
@@ -1234,7 +1265,10 @@ export function ProducerStatementPreview({
                 producerName={currentProducerToView}
               />
             ) : (
-              <ProducerRowsLoading />
+              <ProducerRowsLoading
+                error={producerError?.(currentProducerToView)}
+                onRetry={() => onRetryProducer?.(currentProducerToView)}
+              />
             )}
             {embedded && onSendToProducer && currentProducerToView ? (
               <div className="flex items-center justify-end gap-2">
