@@ -156,6 +156,13 @@ export function useSendProducerData(
     [ready, keyByName]
   );
 
+  /** One producer's loaded rows; the same object until they reload. */
+  const dataFor = useCallback(
+    (name: string): SendProducerData | undefined => loadedRef.current.get(name),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- version tracks the ref
+    [version]
+  );
+
   const counts = useMemo(
     () => new Map((summaries ?? []).map((s) => [s.name, s.count])),
     [summaries]
@@ -169,6 +176,7 @@ export function useSendProducerData(
     orders,
     ready,
     isReady,
+    dataFor,
     counts,
     failed: failedRef.current,
     version,

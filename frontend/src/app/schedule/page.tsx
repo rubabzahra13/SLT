@@ -439,6 +439,7 @@ function SchedulePageContent() {
             requestProducers={sendData.requestProducers}
             isProducerReady={sendData.isReady}
             producerCounts={sendData.counts}
+            producerData={sendData.dataFor}
           />
         ) : view === "today" ? (
           <TeamScheduleTodayView

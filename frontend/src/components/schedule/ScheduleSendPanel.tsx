@@ -14,6 +14,13 @@ import { useAuth } from "@/context/AuthContext";
 import { useAppEmailTemplates } from "@/context/AppStateContext";
 import { ApiClientError } from "@/lib/api/client";
 import { getGmailStatus, sendGmailEmail } from "@/lib/api/gmail";
+import { todayIso } from "@/lib/date-filters";
+import {
+  StatementZipBundle,
+  triggerStatementFileDownload,
+  yieldToBrowser,
+  ZIP_MIME,
+} from "@/lib/statement-delivery";
 import { datedExcelFilename, triggerExcelDownload } from "@/lib/csv-download";
 import {
   getProducerFacingScheduleRows,
@@ -67,6 +74,8 @@ type ScheduleSendPanelProps = {
   isProducerReady?: (name: string) => boolean;
   /** Approximate row counts per producer, shown until their rows load. */
   producerCounts?: Map<string, number>;
+  /** One producer's loaded rows. Rows are built from these alone. */
+  producerData?: (name: string) => { records: MTDRecord[]; orders: Order[] } | undefined;
 };
 
 type SendFeedback = {
@@ -129,6 +138,7 @@ export function ScheduleSendPanel({
   requestProducers,
   isProducerReady,
   producerCounts,
+  producerData,
 }: ScheduleSendPanelProps) {
   const filterPeriod = sendPeriod.range;
   const { token, isViewOnly } = useAuth();
@@ -209,8 +219,34 @@ export function ScheduleSendPanel({
     rowCacheRef.current = new Map();
   }, [filterPeriod.start, filterPeriod.end, mtdRecords, allOrders]);
 
+  // Built rows per loaded producer: their data object never changes once in.
+  const builtRows = useMemo(
+    () =>
+      new WeakMap<object, ProducerFacingScheduleRow[]>(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- rebuild on scope change
+    [producers, filterPeriod.start, filterPeriod.end]
+  );
+
   const getRowsForProducer = useCallback(
     (name: string) => {
+      if (producerData) {
+        // Only this producer's data: scanning every loaded producer for each
+        // one froze the page at 10,000 rows.
+        const data = producerData(name);
+        if (!data) return [];
+        let rows = builtRows.get(data);
+        if (!rows) {
+          rows = getProducerFacingScheduleRows(
+            data.records,
+            data.orders,
+            producers,
+            name,
+            filterPeriod
+          );
+          builtRows.set(data, rows);
+        }
+        return rows;
+      }
       if (buildEagerly) return rowsByProducer.get(name) ?? [];
       const cached = rowCacheRef.current.get(name);
       if (cached) return cached;
@@ -229,6 +265,8 @@ export function ScheduleSendPanel({
       return rows;
     },
     [
+      producerData,
+      builtRows,
       buildEagerly,
       rowsByProducer,
       mtdRecords,
@@ -243,15 +281,20 @@ export function ScheduleSendPanel({
     async (name: string): Promise<ProducerFacingScheduleRow[]> => {
       if (!loadProducer) return getRowsForProducer(name);
       const data = await loadProducer(name);
-      return getProducerFacingScheduleRows(
-        data.records,
-        data.orders,
-        producers,
-        name,
-        filterPeriod
-      );
+      let rows = builtRows.get(data);
+      if (!rows) {
+        rows = getProducerFacingScheduleRows(
+          data.records,
+          data.orders,
+          producers,
+          name,
+          filterPeriod
+        );
+        builtRows.set(data, rows);
+      }
+      return rows;
     },
-    [loadProducer, getRowsForProducer, producers, filterPeriod]
+    [loadProducer, getRowsForProducer, builtRows, producers, filterPeriod]
   );
 
   // Parent already scoped names to the period; deferral skips N× row builds.
@@ -402,23 +445,35 @@ export function ScheduleSendPanel({
 
       setIsDownloading(true);
       try {
-        // Browser-only xlsx from on-demand rows — no Vercel/Supabase hit.
-        // Stagger so bulk download does not freeze the tab.
-        for (let i = 0; i < targets.length; i += 1) {
-          const targetName = targets[i];
-          const rows = await fetchRowsForProducer(targetName);
-          triggerExcelDownload(
-            datedExcelFilename(`Schedule_${targetName.replace(/\s+/g, "_")}`),
-            generateScheduleExcelAttachment(rows, {
-              producerName: targetName,
-            })
-          );
-          if (i < targets.length - 1) {
-            await new Promise<void>((resolve) => {
-              window.setTimeout(resolve, 90);
-            });
-          }
+        const fileFor = async (name: string) => ({
+          filename: datedExcelFilename(`Schedule_${name.replace(/\s+/g, "_")}`),
+          bytes: generateScheduleExcelAttachment(
+            await fetchRowsForProducer(name),
+            { producerName: name }
+          ),
+        });
+        if (targets.length === 1) {
+          const file = await fileFor(targets[0]);
+          triggerExcelDownload(file.filename, file.bytes);
+          return;
         }
+        // One .zip: browsers drop some of many separate downloads in a row.
+        const bundle = new StatementZipBundle();
+        for (const name of targets) {
+          const file = await fileFor(name);
+          await bundle.add(file.filename, file.bytes);
+          await yieldToBrowser();
+        }
+        triggerStatementFileDownload({
+          bytes: bundle.build(),
+          filename: `Schedules_${todayIso()}.zip`,
+          contentType: ZIP_MIME,
+        });
+      } catch (err) {
+        setFeedback({
+          type: "error",
+          message: `Download failed: ${err instanceof Error ? err.message : "please try again."}`,
+        });
       } finally {
         setIsDownloading(false);
       }
@@ -448,7 +503,10 @@ export function ScheduleSendPanel({
       { label: "Sort", value: sortLabel },
       {
         label: "Files",
-        value: `${targetCount} Excel file${targetCount === 1 ? "" : "s"}`,
+        value:
+          targetCount === 1
+            ? "1 Excel file"
+            : `${targetCount} Excel files in one .zip`,
       },
     ];
   }, [
@@ -799,6 +857,7 @@ export function ScheduleSendPanel({
               hiddenColumns={hiddenColumns}
               isProducerReady={isProducerReady}
               requestProducers={requestProducers}
+              buildRowsForProducer={producerData ? getRowsForProducer : undefined}
               embedded
               sendLayout={sendLayout}
               selectedProducer={viewingAll ? "all" : selectedSendEditor}

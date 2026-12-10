@@ -58,6 +58,8 @@ type ProducerSchedulePreviewProps = {
   isProducerReady?: (name: string) => boolean;
   /** Ask the page to load these producers' rows. */
   requestProducers?: (names: readonly string[]) => void;
+  /** Build one producer's rows from their own data (per-producer loading). */
+  buildRowsForProducer?: (name: string) => ProducerFacingScheduleRow[];
 };
 
 function ScheduleRowsLoading() {
@@ -228,6 +230,7 @@ export function ProducerSchedulePreview({
   hiddenColumns = NO_HIDDEN_COLUMNS,
   isProducerReady,
   requestProducers,
+  buildRowsForProducer,
 }: ProducerSchedulePreviewProps) {
   const ready = useCallback(
     (name: string) => !isProducerReady || isProducerReady(name),
@@ -244,15 +247,17 @@ export function ProducerSchedulePreview({
 
   const buildRowsFor = useCallback(
     (name: string) =>
-      getProducerFacingScheduleRows(
-        mtdRecords,
-        allOrders,
-        producers,
-        name,
-        filterPeriod,
-        formScope
-      ),
-    [mtdRecords, allOrders, producers, filterPeriod, formScope]
+      buildRowsForProducer
+        ? buildRowsForProducer(name)
+        : getProducerFacingScheduleRows(
+            mtdRecords,
+            allOrders,
+            producers,
+            name,
+            filterPeriod,
+            formScope
+          ),
+    [buildRowsForProducer, mtdRecords, allOrders, producers, filterPeriod, formScope]
   );
 
   // Eager path: one collect for the whole Send preview.
