@@ -26,11 +26,17 @@ import {
   getProducerFacingPayrollRows,
   isVoiceoverOnlyStatement,
   isVoiceoverStatementRow,
-  producerStatementColumnsForRows,
   type ProducerFacingPayrollRow,
   type ScheduleSendFormScope,
 } from "@/lib/export-csv";
 import { findProducerByAssignmentKey } from "@/lib/editor-assignment";
+import { visibleStatementColumns } from "@/lib/statement-column-visibility";
+import {
+  statementSections,
+  type StatementSection,
+  type StatementSectionColumn,
+} from "@/lib/statement-columns";
+import { formatDisplayDateTime, portalIsoDate } from "@/lib/dates";
 import type { MTDSortBy } from "@/lib/mtd-filters";
 import {
   sortPayrollSendProducerEntries,
@@ -39,6 +45,9 @@ import {
 import { generatePayrollExcelAttachment } from "@/lib/producer-payroll-mail";
 import {
   producerStatementSendChipStatus,
+  producerStatementSentAt,
+  refreshStatementSends,
+  statementSendsVersion,
   subscribePayrollStatementSent,
   type StatementRowSendStatus,
 } from "@/lib/payroll-statement-sent";
@@ -66,6 +75,8 @@ type ProducerStatementPreviewProps = {
   sortBy?: MTDSortBy;
   /** Skip building every producer’s rows up front (1-year / large Send). */
   deferRows?: boolean;
+  /** Columns hidden on screen. Files and emails ignore this. */
+  hiddenColumns?: readonly string[];
 };
 
 
@@ -77,48 +88,74 @@ function formatMixAndVoSummary(mixCount: number, voCount: number): string {
 
 function StatementSendStatusChip({
   status,
+  sentAt,
 }: {
   status: StatementRowSendStatus | "mixed";
+  sentAt: string | null;
 }) {
   if (!status) return null;
-  if (status === "sent") {
-    return (
-      <span className="inline-flex shrink-0 items-center rounded-md bg-brand-success/12 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-brand-success ring-1 ring-inset ring-brand-success/25">
-        Sent
-      </span>
-    );
-  }
-  if (status === "new") {
-    return (
-      <span className="inline-flex shrink-0 items-center rounded-md bg-brand-blue/12 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-brand-blue ring-1 ring-inset ring-brand-blue/25">
-        New
-      </span>
-    );
-  }
+  // Same clock and format as the Orders Timestamp column. Sends recorded before
+  // times were kept have none.
+  const sent = status !== "new" && (
+    <span className="inline-flex shrink-0 items-center rounded-md bg-brand-success/12 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-brand-success ring-1 ring-inset ring-brand-success/25">
+      {sentAt ? `Sent at ${formatDisplayDateTime(sentAt)}` : "Sent"}
+    </span>
+  );
+  const fresh = status !== "sent" && (
+    <span className="inline-flex shrink-0 items-center rounded-md bg-brand-blue/12 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-brand-blue ring-1 ring-inset ring-brand-blue/25">
+      New
+    </span>
+  );
   return (
     <span className="inline-flex shrink-0 items-center gap-1">
-      <span className="inline-flex items-center rounded-md bg-brand-success/12 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-brand-success ring-1 ring-inset ring-brand-success/25">
-        Sent
-      </span>
-      <span className="inline-flex items-center rounded-md bg-brand-blue/12 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-brand-blue ring-1 ring-inset ring-brand-blue/25">
-        New
-      </span>
+      {sent}
+      {fresh}
     </span>
   );
 }
 
 /** Same page size as Payroll producer tables — keeps DOM/CPU light on large statements. */
 const STATEMENT_PREVIEW_PAGE_SIZE = 10;
+const NO_HIDDEN_COLUMNS: readonly string[] = [];
 
 function StatementPreviewTable({
   rows,
   producerName,
+  hiddenColumns,
 }: {
   rows: ProducerFacingPayrollRow[];
   producerName: string;
+  hiddenColumns: readonly string[];
 }) {
-  const voOnly = isVoiceoverOnlyStatement(rows);
-  const columns = producerStatementColumnsForRows(rows);
+  return (
+    <>
+      {statementSections(rows).map((section) => (
+        <StatementSectionTable
+          key={section.id}
+          section={section}
+          producerName={producerName}
+          // The column menu covers mix orders; voiceovers always show all six.
+          columns={
+            section.id === "mixes"
+              ? visibleStatementColumns(hiddenColumns)
+              : section.columns
+          }
+        />
+      ))}
+    </>
+  );
+}
+
+function StatementSectionTable({
+  section,
+  columns,
+  producerName,
+}: {
+  section: StatementSection;
+  columns: readonly StatementSectionColumn[];
+  producerName: string;
+}) {
+  const rows = section.rows;
 
   const [page, setPage] = useState(0);
   const totalPages = Math.max(
@@ -149,21 +186,19 @@ function StatementPreviewTable({
       <div className="flex items-center gap-2 border-b border-brand-line/70 bg-brand-surface/90 px-4 py-3">
         <FileSpreadsheet className="h-4 w-4 text-brand-orange" />
         <h4 className="text-[13px] font-bold tracking-wide text-brand-ink">
-          Statement Data Preview (Matching Excel Export)
+          {section.title} · Matching Excel sheet
         </h4>
       </div>
 
       <div className="overflow-x-auto scrollbar-hide">
         <table
           className={`w-full border-collapse text-left ${
-            voOnly ? "min-w-[720px]" : "min-w-[1200px]"
+            columns.length < 8 ? "min-w-[720px]" : "min-w-[1500px]"
           }`}
         >
           <thead>
             <tr className="table-header-row border-b border-brand-line/70 bg-brand-bg/80">
-              <th className="table-header-cell w-12 px-3 py-2.5 text-center text-[11px] font-bold uppercase text-brand-ink-secondary">
-                #
-              </th>
+              
               {columns.map((col) => (
                 <th
                   key={col.key}
@@ -178,7 +213,7 @@ function StatementPreviewTable({
             {rows.length === 0 ? (
               <tr>
                 <td
-                  colSpan={columns.length + 1}
+                  colSpan={Math.max(columns.length, 1)}
                   className="px-6 py-12 text-center text-brand-ink-secondary"
                 >
                   <div className="flex flex-col items-center justify-center gap-2">
@@ -191,19 +226,17 @@ function StatementPreviewTable({
               </tr>
             ) : (
               pageRows.map((row, idx) => {
-                const rowNum =
-                  safePage * STATEMENT_PREVIEW_PAGE_SIZE + idx + 1;
+                const start = safePage * STATEMENT_PREVIEW_PAGE_SIZE;
                 return (
                   <tr
-                    key={row.recId || rowNum}
+                    key={section.rowIds[start + idx] || start + idx}
                     className="transition-colors hover:bg-brand-orange-soft/20"
                   >
-                    <td className="px-3 py-2 text-center text-[12px] font-semibold tabular-nums text-brand-ink-tertiary">
-                      {rowNum}
-                    </td>
+                    
                     {columns.map((col) => {
-                      const val = row[col.key];
-                      const isTotalCol = col.key === "totalPayout";
+                      const val = row[col.key] ?? "";
+                      const isTotalCol =
+                        col.key === "totalPayout" || col.key === "amount";
                       const isProgramCol = col.key === "programName";
 
                       return (
@@ -217,7 +250,7 @@ function StatementPreviewTable({
                                 : "text-brand-ink-secondary"
                           }`}
                         >
-                          {val === "" ? "" : val ?? "-"}
+                          {val}
                         </td>
                       );
                     })}
@@ -295,20 +328,18 @@ export function ProducerStatementPreview({
   formScope,
   sortBy = "newest",
   deferRows = false,
+  hiddenColumns = NO_HIDDEN_COLUMNS,
 }: ProducerStatementPreviewProps) {
   const { user } = useAuth();
   const sentEpoch = useSyncExternalStore(
     subscribePayrollStatementSent,
-    () => {
-      if (typeof window === "undefined") return 0;
-      return (
-        window.localStorage.getItem(
-          `slt_payroll_statement_sent_v1_${user?.id || "anon"}`
-        )?.length ?? 0
-      );
-    },
+    statementSendsVersion,
     () => 0
   );
+  useEffect(() => {
+    // Keep what is on screen if this fails; sends still mark themselves.
+    refreshStatementSends().catch(() => {});
+  }, []);
   const [activeTabProducer, setActiveTabProducer] = useState("");
   /** null = not initialized yet; treat every card as collapsed until names settle. */
   const [collapsedProducers, setCollapsedProducers] = useState<Set<string> | null>(
@@ -416,33 +447,8 @@ export function ProducerStatementPreview({
     // Include VO-only producers who have no mix rows in this period
     for (const addon of payrollAddons) {
       if (addon.addonType !== "voiceover") continue;
-      const linked =
-        (addon.mtdId &&
-          payrollRecords.find(
-            (r) => r.id === addon.mtdId || r.orderId === addon.mtdId
-          )) ||
-        (addon.orderId &&
-          payrollRecords.find(
-            (r) => r.orderId === addon.orderId || r.id === addon.orderId
-          )) ||
-        (addon.programName
-          ? payrollRecords.find(
-              (r) =>
-                r.programName?.trim().toUpperCase() ===
-                addon.programName.trim().toUpperCase()
-            )
-          : undefined);
-      const rangeStart =
-        linked?.completedAt || linked?.mixStartDate || addon.createdAt || "";
-      const rangeEnd =
-        linked?.completedAt ||
-        linked?.mixEndDate ||
-        linked?.mixStartDate ||
-        addon.createdAt ||
-        "";
-      if (!overlapsAnyStatementPeriod(rangeStart, rangeEnd, filterPeriods)) {
-        continue;
-      }
+      const day = portalIsoDate(addon.createdAt);
+      if (!overlapsAnyStatementPeriod(day, day, filterPeriods)) continue;
       const prodObj =
         (addon.producerId
           ? producers.find((p) => p.id === addon.producerId)
@@ -923,6 +929,10 @@ export function ProducerStatementPreview({
               name,
               rows.map((row) => row.recId)
             );
+            const sentAt = producerStatementSentAt(
+              name,
+              rows.map((row) => row.recId)
+            );
 
             return (
               <section
@@ -953,7 +963,7 @@ export function ProducerStatementPreview({
                         <h3 className="truncate text-[15px] font-bold text-brand-ink">
                           {name}
                         </h3>
-                        <StatementSendStatusChip status={sendChipStatus} />
+                        <StatementSendStatusChip status={sendChipStatus} sentAt={sentAt} />
                       </div>
                       <p className="text-[12px] text-brand-ink-secondary">
                         {deferred
@@ -974,12 +984,13 @@ export function ProducerStatementPreview({
                 {!isCollapsed ? (
                   <div className="border-t border-brand-line/60 px-3 pb-3">
                     <StatementPreviewTable
+                      hiddenColumns={hiddenColumns}
                       rows={rows}
                       producerName={name}
                     />
                     {onSendToProducer ? (
                       <div className="mt-3 flex items-center justify-end gap-2">
-                        <StatementSendStatusChip status={sendChipStatus} />
+                        <StatementSendStatusChip status={sendChipStatus} sentAt={sentAt} />
                         <button
                           type="button"
                           onClick={() => onSendToProducer(name)}
@@ -1027,6 +1038,10 @@ export function ProducerStatementPreview({
                           currentRows.map((row) => row.recId)
                         );
                       })()}
+                      sentAt={producerStatementSentAt(
+                        currentProducerToView,
+                        currentRows.map((row) => row.recId)
+                      )}
                     />
                   </div>
                   <p className="text-[12px] text-brand-ink-secondary">
@@ -1040,6 +1055,7 @@ export function ProducerStatementPreview({
               </div>
             </div>
             <StatementPreviewTable
+                      hiddenColumns={hiddenColumns}
               rows={currentRows}
               producerName={currentProducerToView}
             />
@@ -1055,6 +1071,10 @@ export function ProducerStatementPreview({
                       currentRows.map((row) => row.recId)
                     );
                   })()}
+                  sentAt={producerStatementSentAt(
+                    currentProducerToView,
+                    currentRows.map((row) => row.recId)
+                  )}
                 />
                 <button
                   type="button"

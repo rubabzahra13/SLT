@@ -53,6 +53,7 @@ export interface BackendMTDRecord {
   cheer_form_subtype?: string | null;
   dance_form_subtype?: string | null;
   varsity_viroc_customer?: string | null;
+  time_length_of_mix?: string | null;
 }
 
 export function transformMTDRecord(bm: BackendMTDRecord): MTDRecord {
@@ -127,6 +128,7 @@ export function transformMTDRecord(bm: BackendMTDRecord): MTDRecord {
       bm.varsity_viroc_customer === "Yes" || bm.varsity_viroc_customer === "No"
         ? bm.varsity_viroc_customer
         : undefined,
+    timeLengthOfMix: bm.time_length_of_mix ?? undefined,
   };
 }
 

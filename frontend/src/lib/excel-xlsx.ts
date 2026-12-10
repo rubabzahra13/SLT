@@ -26,7 +26,8 @@ export type ExcelColumnDef = {
 
 export type ExcelSheetOptions = {
   sheetName: string;
-  title: string;
+  /** Omit for a bare table: header on row 1, no banner rows. */
+  title?: string;
   subtitle?: string;
   metaLine?: string;
   columns: ExcelColumnDef[];
@@ -151,7 +152,8 @@ function buildSheetXml(
   const { title, subtitle, metaLine, columns, rows } = options;
   const colCount = Math.max(columns.length, 1);
   const lastCol = colLetter(colCount - 1);
-  const totalRows = Math.max(rows.length + 4, 4);
+  const headerRow = title ? 4 : 1;
+  const totalRows = rows.length + headerRow;
 
   const colsXml = columns
     .map((column, index) => {
@@ -190,7 +192,7 @@ function buildSheetXml(
     .map((column, index) => {
       const styleId = column.money ? STYLE.colHeaderMoney : STYLE.colHeader;
       return styledTextCell(
-        `${colLetter(index)}4`,
+        `${colLetter(index)}${headerRow}`,
         styleId,
         sanitizeText(column.label)
       );
@@ -199,7 +201,7 @@ function buildSheetXml(
 
   const dataRowsXml = rows
     .map((row, rowIndex) => {
-      const excelRow = rowIndex + 5;
+      const excelRow = rowIndex + headerRow + 1;
       const cells = columns
         .map((column, colIndex) => {
           const text = displayCell(row[column.key]);
@@ -224,10 +226,14 @@ function buildSheetXml(
   <sheetFormatPr defaultRowHeight="15"/>
   <cols>${colsXml}</cols>
   <sheetData>
-    ${banner(1, STYLE.title, sanitizeText(title))}
-    ${banner(2, STYLE.subtitle, sanitizeText(subtitle?.trim() || " "))}
-    ${banner(3, STYLE.meta, sanitizeText(metaLine?.trim() || " "))}
-    <row r="4" ht="22" customHeight="1">${headerCells}</row>
+    ${
+      title
+        ? banner(1, STYLE.title, sanitizeText(title)) +
+          banner(2, STYLE.subtitle, sanitizeText(subtitle?.trim() || " ")) +
+          banner(3, STYLE.meta, sanitizeText(metaLine?.trim() || " "))
+        : ""
+    }
+    <row r="${headerRow}" ht="22" customHeight="1">${headerCells}</row>
     ${dataRowsXml}
   </sheetData>
 </worksheet>`;
@@ -293,55 +299,90 @@ function buildStylesXml(): string {
 </styleSheet>`;
 }
 
-function buildWorkbookXml(sheetName: string): string {
-  const safe = escapeXml(sheetName.slice(0, 31) || "Sheet1");
+function buildWorkbookXml(sheetNames: string[]): string {
+  const sheets = sheetNames
+    .map(
+      (name, i) =>
+        `<sheet name="${escapeXml(name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`
+    )
+    .join("\n    ");
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <bookViews>
     <workbookView xWindow="0" yWindow="0" windowWidth="24000" windowHeight="14000"/>
   </bookViews>
   <sheets>
-    <sheet name="${safe}" sheetId="1" r:id="rId1"/>
+    ${sheets}
   </sheets>
 </workbook>`;
 }
 
-const CONTENT_TYPES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+function buildContentTypes(sheetCount: number): string {
+  const sheets = Array.from(
+    { length: sheetCount },
+    (_, i) =>
+      `  <Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+  ).join("\n");
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+${sheets}
   <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
   <Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>
 </Types>`;
+}
 
 const ROOT_RELS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
 </Relationships>`;
 
-const WORKBOOK_RELS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+function buildWorkbookRels(sheetCount: number): string {
+  const rel = (id: number, type: string, target: string) =>
+    `  <Relationship Id="rId${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" Target="${target}"/>`;
+  const rels = Array.from({ length: sheetCount }, (_, i) =>
+    rel(i + 1, "worksheet", `worksheets/sheet${i + 1}.xml`)
+  );
+  rels.push(rel(sheetCount + 1, "styles", "styles.xml"));
+  rels.push(rel(sheetCount + 2, "sharedStrings", "sharedStrings.xml"));
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>
+${rels.join("\n")}
 </Relationships>`;
+}
 
-/** Build a real .xlsx file as bytes. */
-export function buildXlsx(options: ExcelSheetOptions): Uint8Array {
-  const sheetName = options.sheetName.slice(0, 31) || "Sheet1";
+/** Build a real .xlsx file with one worksheet per entry. */
+export function buildXlsxWorkbook(sheets: ExcelSheetOptions[]): Uint8Array {
   const shared = new SharedStrings();
-  const sheetXml = buildSheetXml(options, shared);
+  const sheetXml = sheets.map((sheet) => buildSheetXml(sheet, shared));
+  const names = sheets.map(
+    (sheet, i) => sheet.sheetName.slice(0, 31) || `Sheet${i + 1}`
+  );
   return buildZipStore([
-    { path: "[Content_Types].xml", data: utf8Bytes(CONTENT_TYPES) },
+    {
+      path: "[Content_Types].xml",
+      data: utf8Bytes(buildContentTypes(sheets.length)),
+    },
     { path: "_rels/.rels", data: utf8Bytes(ROOT_RELS) },
-    { path: "xl/workbook.xml", data: utf8Bytes(buildWorkbookXml(sheetName)) },
-    { path: "xl/_rels/workbook.xml.rels", data: utf8Bytes(WORKBOOK_RELS) },
+    { path: "xl/workbook.xml", data: utf8Bytes(buildWorkbookXml(names)) },
+    {
+      path: "xl/_rels/workbook.xml.rels",
+      data: utf8Bytes(buildWorkbookRels(sheets.length)),
+    },
     { path: "xl/styles.xml", data: utf8Bytes(buildStylesXml()) },
     { path: "xl/sharedStrings.xml", data: utf8Bytes(shared.toXml()) },
-    { path: "xl/worksheets/sheet1.xml", data: utf8Bytes(sheetXml) },
+    ...sheetXml.map((xml, i) => ({
+      path: `xl/worksheets/sheet${i + 1}.xml`,
+      data: utf8Bytes(xml),
+    })),
   ]);
+}
+
+/** Single-sheet workbook. */
+export function buildXlsx(options: ExcelSheetOptions): Uint8Array {
+  return buildXlsxWorkbook([options]);
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {

@@ -1,3 +1,4 @@
+import { portalIsoDate } from "./dates";
 import {
   overlapsAnyStatementPeriod,
   type StatementDateRange,
@@ -196,22 +197,9 @@ export function getPayrollSendProducerNames(
     ) {
       continue;
     }
-    {
-      const linked =
-        findLinkedMixById(addon, allPayrollRecords) ||
-        findLinkedMixById(addon, payrollRecords);
-      const rangeStart =
-        linked?.completedAt || linked?.mixStartDate || addon.createdAt || "";
-      const rangeEnd =
-        linked?.completedAt ||
-        linked?.mixEndDate ||
-        linked?.mixStartDate ||
-        addon.createdAt ||
-        "";
-      if (!overlapsAnyStatementPeriod(rangeStart, rangeEnd, filterPeriod)) {
-        continue;
-      }
-    }
+    // A voiceover belongs to the pay period of its own date.
+    const day = portalIsoDate(addon.createdAt);
+    if (!overlapsAnyStatementPeriod(day, day, filterPeriod)) continue;
     const name = resolveAddonProducerName(addon, producers);
     if (name) set.add(name);
   }

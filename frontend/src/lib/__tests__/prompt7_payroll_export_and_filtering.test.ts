@@ -92,8 +92,8 @@ describe("Prompt 7: Payroll-Specific Export: Filters + Admin vs Producer-Safe Ou
     );
 
     // 2. Must contain producer-facing payout fields
-    assert.ok(producerCsv.includes("My Compensation Rate"));
-    assert.ok(producerCsv.includes("My Total Payout"));
+    assert.ok(producerCsv.includes("Producer Payout"));
+    assert.ok(producerCsv.includes("Mix Completed Date"));
 
     // 3. MUST NEVER CONTAIN Customer PII or SLT internal numbers
     assert.equal(producerCsv.includes("Customer Price"), false);
@@ -118,8 +118,8 @@ describe("Prompt 7: Payroll-Specific Export: Filters + Admin vs Producer-Safe Ou
     );
 
     // Mix/VO statement export: Voiceover Compensation is never a column —
-    // VO dollars stay in My Total Payout (same as the on-screen preview).
+    // VO dollars stay in Producer Payout (same as the on-screen preview).
     assert.equal(producerCsv.includes("Voiceover Compensation"), false);
-    assert.ok(producerCsv.includes("My Total Payout"));
+    assert.ok(producerCsv.includes("Producer Payout"));
   });
 });

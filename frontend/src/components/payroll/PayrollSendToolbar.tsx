@@ -4,6 +4,7 @@ import { MTDSortMenu } from "@/components/mtd/MTDTableFilters";
 import { ProducerSelect } from "@/components/ui/ProducerSelect";
 import type { MTDSortBy } from "@/lib/mtd-filters";
 import type { Producer } from "@/types";
+import type { ReactNode } from "react";
 
 type PayrollSendToolbarProps = {
   producers: Producer[];
@@ -11,6 +12,7 @@ type PayrollSendToolbarProps = {
   onSelectedSendEditorChange: (editor: string) => void;
   sortBy: MTDSortBy;
   onSortByChange: (sortBy: MTDSortBy) => void;
+  columnsMenu?: ReactNode;
 };
 
 export function PayrollSendToolbar({
@@ -19,6 +21,7 @@ export function PayrollSendToolbar({
   onSelectedSendEditorChange,
   sortBy,
   onSortByChange,
+  columnsMenu,
 }: PayrollSendToolbarProps) {
   return (
     <div
@@ -43,6 +46,7 @@ export function PayrollSendToolbar({
           aria-hidden
         />
         <MTDSortMenu grouped value={sortBy} onChange={onSortByChange} />
+        {columnsMenu}
       </div>
     </div>
   );

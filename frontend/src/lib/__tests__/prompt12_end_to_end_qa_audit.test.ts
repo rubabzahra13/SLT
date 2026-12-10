@@ -65,9 +65,8 @@ describe("Prompt 12: Full End-to-End QA and Regression Audit", () => {
       nickName
     );
 
-    assert.ok(producerStatementCsv.includes("Completed Date"));
-    assert.ok(producerStatementCsv.includes("My Total Payout"));
-    assert.ok(producerStatementCsv.includes("My Compensation Rate"));
+    assert.ok(producerStatementCsv.includes("Mix Completed Date"));
+    assert.ok(producerStatementCsv.includes("Producer Payout"));
 
     assert.strictEqual(producerStatementCsv.includes("SLT Gross"), false, "Producer export must not expose SLT Gross");
     assert.strictEqual(producerStatementCsv.includes("SLT Take-Home"), false, "Producer export must not expose SLT Take-Home");

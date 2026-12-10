@@ -7,13 +7,15 @@ import type {
   PayrollAddon,
   Producer,
 } from "@/types";
-import { formatPrice } from "./data";
+import { formatPrice, titleCase } from "./data";
+import { formatMusicAffiliateDisplay } from "./affiliate-flag";
 import {
   overlapsAnyStatementPeriod,
   type StatementDateRange,
 } from "./date-filters";
 import {
   doDateRangesOverlap,
+  formatDisplayDate,
   formatDisplayDateTime,
   toIsoDateString,
 } from "./dates";
@@ -31,9 +33,20 @@ import {
   resolveMTDFormMeta,
 } from "./mtd-filters";
 import { orderFromMTDRecord } from "./order-detail-fields";
-import { getOrderDetailSections, getFormTypeLabel } from "./order-detail-sections";
+import {
+  getOrderDetailSections,
+  getFormTypeLabel,
+  getOrderContactPersonName,
+  getOrderIdentityName,
+} from "./order-detail-sections";
 import { magentoPackageBoardLabel } from "@/components/mtd/PackageTypeField";
 import { displayMixLengthLabel } from "./mix-duration";
+import {
+  statementSections,
+  type VoiceoverStatementFields,
+} from "./statement-columns";
+import { portalIsoDate } from "./dates";
+import { scheduleFormFilterLabel } from "./schedule-filters";
 import { parsePackage } from "./package";
 import { payrollAmountsForRow } from "./order-package-price";
 import {
@@ -626,42 +639,16 @@ export type ProducerFacingPayrollRow = {
   originalProducer: string;
   recId: string;
   rawTotalPayout: number;
+  /** Set on voiceover lines only: what their own sheet shows. */
+  voiceover?: VoiceoverStatementFields;
+  coachName: string;
+  musicAffiliate: string;
+  invoice: string;
+  mixStartDate: string;
+  /** Display form of `completedDate` (which stays ISO for sorting). */
+  mixCompletedDate: string;
+  rushOrder: string;
 };
-
-export const PRODUCER_STATEMENT_COLUMNS: { key: keyof ProducerFacingPayrollRow; label: string }[] = [
-  { key: "completedDate", label: "Completed Date" },
-  { key: "programName", label: "Program Name" },
-  { key: "category", label: "Category" },
-  { key: "package", label: "Package Type" },
-  { key: "timeLimit", label: "Mix Length" },
-  { key: "voiceoverAddon", label: "Voiceover Add-on" },
-  { key: "voProducer", label: "VO Producer" },
-  { key: "originalProducer", label: "Original Producer" },
-  { key: "rushFee", label: "Rush Fee Option" },
-  { key: "danceExtraSongs", label: "Dance Extra Songs" },
-  { key: "danceExtraSongTime", label: "Dance Extra Song Time" },
-  { key: "producerRate", label: "My Compensation Rate" },
-  { key: "voiceoverPayout", label: "Voiceover Compensation" },
-  { key: "rushPayout", label: "Rush Fee Compensation" },
-  { key: "miscellaneousAdjustment", label: "Miscellaneous Adjustment" },
-  { key: "danceExtraSongsPayout", label: "Dance Extra Songs Compensation" },
-  { key: "danceExtraSongTimePayout", label: "Dance Extra Song Time Compensation" },
-  { key: "totalPayout", label: "My Total Payout" },
-];
-
-/** Lean columns for VO-only statements (no mix package / length noise). */
-export const PRODUCER_VO_STATEMENT_COLUMNS: {
-  key: keyof ProducerFacingPayrollRow;
-  label: string;
-}[] = [
-  { key: "completedDate", label: "Completed Date" },
-  { key: "programName", label: "Program Name" },
-  { key: "voProducer", label: "VO Producer" },
-  { key: "originalProducer", label: "Original Producer" },
-  { key: "category", label: "Category" },
-  { key: "voiceoverAddon", label: "Voiceover Add-on" },
-  { key: "totalPayout", label: "My Total Payout" },
-];
 
 /**
  * Mix Length for producer statements: same applicability as Orders Mix / Time of
@@ -759,12 +746,7 @@ export function resolveProducerStatementPackageType(
 }
 
 export function isVoiceoverStatementRow(row: ProducerFacingPayrollRow): boolean {
-  return (
-    String(row.subtype || "").includes("Voiceover") ||
-    (Boolean(row.voiceoverAddon) &&
-      row.voiceoverAddon !== "None" &&
-      row.producerRate === "VO")
-  );
+  return Boolean(row.voiceover);
 }
 
 export function isVoiceoverOnlyStatement(
@@ -773,63 +755,33 @@ export function isVoiceoverOnlyStatement(
   return rows.length > 0 && rows.every(isVoiceoverStatementRow);
 }
 
-export function producerStatementColumnsForRows(
-  rows: ProducerFacingPayrollRow[]
-): { key: keyof ProducerFacingPayrollRow; label: string }[] {
-  if (isVoiceoverOnlyStatement(rows)) return PRODUCER_VO_STATEMENT_COLUMNS;
+/** Coach / Program / Affiliate, mapped the same way as the Payroll table. */
+function statementIdentityFields(
+  rec: MTDRecord | null | undefined,
+  linked: Order | null | undefined,
+  orderById: Map<string, Order>
+): { coachName: string; programName: string; musicAffiliate: string } {
+  if (!rec) return { coachName: "", programName: "", musicAffiliate: "" };
+  const order = linked || orderFromMTDRecord(rec, null, orderById);
+  return {
+    coachName: titleCase(
+      getOrderContactPersonName(order, rec.contactName, rec.programName)
+    ).trim(),
+    programName: getOrderIdentityName(order).trim() || rec.programName || "",
+    // Real order only: the synthesized fallback carries a default affiliate.
+    musicAffiliate: formatMusicAffiliateDisplay(linked, rec),
+  };
+}
 
-  const hasDanceExtras = rows.some(
-    (r) =>
-      (Number(r.danceExtraSongs) || 0) > 0 ||
-      (Number(r.danceExtraSongTime) || 0) > 0 ||
-      String(r.category || "")
-        .toLowerCase()
-        .includes("dance")
-  );
-  const hasVoiceover = rows.some(
-    (r) =>
-      Boolean(r.voiceoverAddon) &&
-      r.voiceoverAddon !== "None" &&
-      r.voiceoverAddon !== ""
-  );
-  const hasRush = rows.some(
-    (r) => Boolean(r.rushFee) && r.rushFee !== "None" && r.rushFee !== ""
-  );
-  const hasMisc = rows.some(
-    (r) =>
-      Boolean(r.miscellaneousAdjustment) && r.miscellaneousAdjustment !== ""
-  );
+function statementDate(value?: string | null): string {
+  const iso = toIsoDateString(value);
+  return iso ? formatDisplayDate(iso) : "";
+}
 
-  return PRODUCER_STATEMENT_COLUMNS.filter((col) => {
-    // Subtype is internal (VO detection) — never shown on send statements.
-    if (col.key === "subtype") return false;
-    if (
-      col.key === "danceExtraSongs" ||
-      col.key === "danceExtraSongTime" ||
-      col.key === "danceExtraSongsPayout" ||
-      col.key === "danceExtraSongTimePayout"
-    ) {
-      return hasDanceExtras;
-    }
-    // Voiceover amount lives in My Total Payout (and VO-only statements).
-    // Never surface a separate Voiceover Compensation column on mix statements.
-    if (col.key === "voiceoverPayout") {
-      return false;
-    }
-    if (col.key === "voiceoverAddon") {
-      return hasVoiceover;
-    }
-    if (col.key === "voProducer" || col.key === "originalProducer") {
-      return hasVoiceover;
-    }
-    if (col.key === "rushFee" || col.key === "rushPayout") {
-      return hasRush;
-    }
-    if (col.key === "miscellaneousAdjustment") {
-      return hasMisc;
-    }
-    return true;
-  });
+/** "No", or "Yes" with the rush amount when there is one. */
+function statementRushOrder(isRush: boolean, amount: number): string {
+  if (!isRush) return "No";
+  return amount > 0 ? `Yes (${formatPrice(amount)})` : "Yes";
 }
 
 function orderLookupMap(allOrders: Order[]): Map<string, Order> {
@@ -1075,10 +1027,20 @@ export function getProducerFacingPayrollRows(
     const rushLabel =
       rush.quantity > 0 ? formatPrice(rush.total) : "None";
 
+    const completedDate =
+      toIsoDateString(rec.completedAt) || toIsoDateString(rec.mixEndDate) || "";
+    const isRush = payrollRowIsRushOrder(rec, linked);
+
     const row: ProducerFacingPayrollRow = {
-      completedDate:
-        toIsoDateString(rec.completedAt) || toIsoDateString(rec.mixEndDate) || "",
-      programName: rec.programName,
+      completedDate,
+      ...statementIdentityFields(rec, linked, orderMap),
+      invoice: rec.invoice || "",
+      mixStartDate: statementDate(rec.mixStartDate),
+      mixCompletedDate: statementDate(completedDate),
+      rushOrder: statementRushOrder(
+        isRush,
+        seRushFee > 0 ? rushPayout : rush.total
+      ),
       category: getFormTypeLabel(meta.formType),
       subtype: getSubtypeLabel(meta.canonicalSubtypeId) || "-",
       package: resolveProducerStatementPackageType(rec, linked, orderMap),
@@ -1177,7 +1139,10 @@ export function getProducerFacingPayrollRows(
         return false;
       }
 
-      if (filterPeriod) {
+      if (filterPeriod && addon.addonType === "voiceover") {
+        const day = portalIsoDate(addon.createdAt);
+        if (!overlapsAnyStatementPeriod(day, day, filterPeriod)) return false;
+      } else if (filterPeriod) {
         const linked = findMixForPayrollAddon(addon, records);
         const rangeStart =
           linked?.completedAt ||
@@ -1209,8 +1174,12 @@ export function getProducerFacingPayrollRows(
         producers.find((p) => p.id === addon.producerId) ||
         findProducerByAssignmentKey(addon.producerInitials, producers);
 
-      // Same order/mix as the editor row: fill package & dates from that mix
-      const linkedMix = findMixForPayrollAddon(addon, records);
+      // Rush rows borrow package & dates from their mix. A voiceover is its own
+      // line item and never takes another record's data.
+      const isVoiceover = addon.addonType === "voiceover";
+      const linkedMix = isVoiceover
+        ? null
+        : findMixForPayrollAddon(addon, records);
       const mixMeta = linkedMix
         ? resolveMTDFormMeta(linkedMix, orderMap)
         : null;
@@ -1230,14 +1199,52 @@ export function getProducerFacingPayrollRows(
         ? standaloneRush.compensation
         : addon.amount;
 
+      const completedDate = isVoiceover
+        ? portalIsoDate(addon.createdAt)
+        : toIsoDateString(linkedMix?.completedAt) ||
+        toIsoDateString(linkedMix?.mixEndDate) ||
+        toIsoDateString(addon.createdAt) ||
+        addon.createdAt;
+      const identity = statementIdentityFields(linkedMix, linkedMixOrder, orderMap);
+
       const addonRow: ProducerFacingPayrollRow = {
-        completedDate:
-          toIsoDateString(linkedMix?.completedAt) ||
-          toIsoDateString(linkedMix?.mixEndDate) ||
-          toIsoDateString(addon.createdAt) ||
-          addon.createdAt,
-        programName: linkedMix?.programName || addon.programName,
-        category: mixMeta
+        completedDate,
+        voiceover: isVoiceover
+          ? {
+              voProducer: producerDisplayName(
+                producers,
+                addon.producerId,
+                addon.producerInitials
+              ),
+              originalProducer:
+                producerDisplayName(
+                  producers,
+                  addon.originalProducerId,
+                  addon.originalProducerInitials
+                ) || "",
+              programName: titleCase(addon.programName),
+              category: addon.formType
+                ? scheduleFormFilterLabel(
+                    addon.formType as OrderFormType,
+                    (addon.cheerFormSubtype as CheerFormSubtypeFilter) || "all",
+                    (addon.danceFormSubtype as DanceFormSubtypeFilter) || "all"
+                  )
+                : addon.category,
+              amount: formatPrice(addon.amount),
+              addedAtDate: statementDate(completedDate),
+            }
+          : undefined,
+        coachName: identity.coachName,
+        programName: identity.programName || addon.programName,
+        musicAffiliate: identity.musicAffiliate,
+        invoice: linkedMix?.invoice || "",
+        mixStartDate: statementDate(linkedMix?.mixStartDate),
+        mixCompletedDate: isVoiceover ? "" : statementDate(completedDate),
+        // Rush belongs to the mix editor row; VO rows leave it blank.
+        rushOrder: standaloneRush
+          ? statementRushOrder(true, standaloneRush.total)
+          : "",
+          category: mixMeta
           ? getFormTypeLabel(mixMeta.formType)
           : addon.category,
         subtype: mixMeta
@@ -1309,7 +1316,15 @@ export function getProducerFacingPayrollRows(
 export function producerFacingPayrollRowsToCsv(
   rows: ProducerFacingPayrollRow[]
 ): string {
-  return buildCsvString(producerStatementColumnsForRows(rows), rows);
+  const sections = statementSections(rows);
+  // A CSV has no sheets: title the blocks once voiceovers are involved.
+  const titled = sections.some((section) => section.id === "voiceovers");
+  return sections
+    .map((section) => {
+      const table = buildCsvString(section.columns, section.rows);
+      return titled ? `${escapeCsvCell(section.title)}\r\n${table}` : table;
+    })
+    .join("\r\n\r\n");
 }
 
 export function generateProducerFacingPayrollCsv(

@@ -64,6 +64,12 @@ function readZip(bytes: Uint8Array): ParsedEntry[] {
 function row(index: number): ProducerFacingPayrollRow {
   return {
     completedDate: `2026-03-${String((index % 28) + 1).padStart(2, "0")}`,
+    coachName: "Coach",
+    musicAffiliate: "Power Music Covers",
+    invoice: `INV-${index}`,
+    mixStartDate: "Mar 1, 2026",
+    mixCompletedDate: "Mar 2, 2026",
+    rushOrder: "No",
     programName: `Program ${index} Allstars Elite Cheer Squad`,
     category: "All Star Cheer",
     subtype: "Level 3",

@@ -97,3 +97,39 @@ def test_order_projection_includes_assignment_from_order():
     assert projected["form_type"] == "school-all-star-cheer"
     assert projected["cheer_form_subtype"] == "school-cheer-viroc-no"
     assert projected["varsity_viroc_customer"] == "No"
+
+
+def test_order_projection_includes_mix_length_for_payroll_column():
+    for form_type, value in (
+        ("school-all-star-cheer", "2:00"),
+        ("school-all-star-dance", "1:45"),
+        ("marching-band", "TBD"),
+        ("school-anthem", None),
+    ):
+        order = SimpleNamespace(
+            form_type=form_type,
+            contact_name="Coach",
+            coach_name=None,
+            customer_name=None,
+            package="GOLD",
+            package_type=None,
+            music_theme=None,
+            editor_initials="FA",
+            school_gym_name="Alpha",
+            merged_form_order_id=None,
+            assigned_producer_id=None,
+            assigned_producer=None,
+            mix_start_date=None,
+            mix_end_date=None,
+            is_reassigned=False,
+            received_eight_count_sheet="",
+            have_songs="",
+            collection_states=None,
+            order_status=None,
+            needs_attention=False,
+            missing_data_email_sent_at=None,
+            producer_email_sent_at=None,
+            producer_email_sent_to=None,
+            time_length_of_mix=value,
+        )
+        assert order_projection_for_mtd(order)["time_length_of_mix"] == value

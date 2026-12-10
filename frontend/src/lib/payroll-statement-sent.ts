@@ -1,19 +1,20 @@
 /**
- * Track which statement line items were emailed to producers.
- * Stored per-user in localStorage — no extra Supabase egress.
+ * Which statement lines were emailed to producers, and when.
+ *
+ * The database is the source (written by /gmail/send), so every user and
+ * computer sees the same thing. This holds a copy in memory for rendering.
  */
+
+import { apiClient } from "@/lib/api/client";
 
 export const PAYROLL_STATEMENT_SENT_CHANGED_EVENT =
   "slt:payroll-statement-sent-changed";
 
-type SentStore = {
-  /** producerKey → cumulative row ids included in successful sends */
-  byProducer: Record<string, string[]>;
-};
+/** producerKey → row id → ISO time that row was first emailed. */
+export type StatementSends = Record<string, Record<string, string>>;
 
-function storageKey(userId: string | null | undefined): string {
-  return `slt_payroll_statement_sent_v1_${userId || "anon"}`;
-}
+const sends: StatementSends = {};
+let version = 0;
 
 export function normalizeStatementProducerKey(name: string): string {
   return String(name || "")
@@ -22,40 +23,49 @@ export function normalizeStatementProducerKey(name: string): string {
     .toUpperCase();
 }
 
-function readStore(userId: string | null | undefined): SentStore {
-  if (typeof window === "undefined") return { byProducer: {} };
-  try {
-    const raw = window.localStorage.getItem(storageKey(userId));
-    if (!raw) return { byProducer: {} };
-    const parsed = JSON.parse(raw) as { byProducer?: unknown };
-    if (!parsed?.byProducer || typeof parsed.byProducer !== "object") {
-      return { byProducer: {} };
+/** Merge in send times, keeping the earliest one known for each row. */
+export function addStatementSends(next: StatementSends): void {
+  for (const [key, rows] of Object.entries(next)) {
+    const times = (sends[key] ??= {});
+    for (const [id, at] of Object.entries(rows)) {
+      if (!times[id] || at < times[id]) times[id] = at;
     }
-    const byProducer: Record<string, string[]> = {};
-    for (const [key, value] of Object.entries(parsed.byProducer)) {
-      if (!Array.isArray(value)) continue;
-      const ids = value
-        .map((id) => String(id || "").trim())
-        .filter(Boolean);
-      if (ids.length > 0) byProducer[key] = Array.from(new Set(ids));
-    }
-    return { byProducer };
-  } catch {
-    return { byProducer: {} };
+  }
+  version += 1;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(PAYROLL_STATEMENT_SENT_CHANGED_EVENT));
   }
 }
 
-function writeStore(userId: string | null | undefined, store: SentStore): void {
-  if (typeof window === "undefined") return;
+export async function refreshStatementSends(): Promise<void> {
+  const res = await apiClient.get<{ sent: StatementSends }>(
+    "/api/gmail/statement-sends"
+  );
+  addStatementSends(res.sent);
+}
+
+/** Changes whenever the data does (for useSyncExternalStore). */
+export function statementSendsVersion(): number {
+  return version;
+}
+
+/**
+ * Sends made before they were saved to the database: this browser only knows
+ * that they happened, not when. Read-only.
+ */
+function legacySentIds(
+  userId: string | null | undefined,
+  key: string
+): string[] {
+  if (typeof window === "undefined") return [];
   try {
-    window.localStorage.setItem(storageKey(userId), JSON.stringify(store));
-    window.dispatchEvent(
-      new CustomEvent(PAYROLL_STATEMENT_SENT_CHANGED_EVENT, {
-        detail: { userId: userId || "anon" },
-      })
+    const raw = window.localStorage.getItem(
+      `slt_payroll_statement_sent_v1_${userId || "anon"}`
     );
+    const ids = raw ? JSON.parse(raw)?.byProducer?.[key] : null;
+    return Array.isArray(ids) ? ids.map((id) => String(id)) : [];
   } catch {
-    /* ignore quota */
+    return [];
   }
 }
 
@@ -64,8 +74,10 @@ export function getSentStatementRowIds(
   producerName: string
 ): Set<string> {
   const key = normalizeStatementProducerKey(producerName);
-  const ids = readStore(userId).byProducer[key] || [];
-  return new Set(ids);
+  return new Set([
+    ...Object.keys(sends[key] ?? {}),
+    ...legacySentIds(userId, key),
+  ]);
 }
 
 export function producerHasStatementSendHistory(
@@ -75,20 +87,18 @@ export function producerHasStatementSendHistory(
   return getSentStatementRowIds(userId, producerName).size > 0;
 }
 
-/** Mark these statement row ids as sent after a successful email. */
+/** Show a successful send at once; the server has already saved it. */
 export function markStatementRowsSent(
-  userId: string | null | undefined,
   producerName: string,
-  rowIds: string[]
+  rowIds: string[],
+  sentAt: string = new Date().toISOString()
 ): void {
   const key = normalizeStatementProducerKey(producerName);
   const cleaned = rowIds.map((id) => String(id || "").trim()).filter(Boolean);
   if (!key || cleaned.length === 0) return;
-
-  const store = readStore(userId);
-  const existing = store.byProducer[key] || [];
-  store.byProducer[key] = Array.from(new Set([...existing, ...cleaned]));
-  writeStore(userId, store);
+  addStatementSends({
+    [key]: Object.fromEntries(cleaned.map((id) => [id, sentAt])),
+  });
 }
 
 export type StatementRowSendStatus = "sent" | "new" | null;
@@ -166,6 +176,22 @@ export function producerStatementSendChipStatus(
   return "sent";
 }
 
+/**
+ * When the statement on screen was last emailed: the newest first-send time
+ * among its rows (all of the producer's rows while none are loaded yet).
+ * Null for sends made before times were saved.
+ */
+export function producerStatementSentAt(
+  producerName: string,
+  rowIds: string[]
+): string | null {
+  const times = sends[normalizeStatementProducerKey(producerName)] ?? {};
+  const wanted = rowIds.length
+    ? rowIds.map((id) => times[String(id || "").trim()])
+    : Object.values(times);
+  return wanted.filter(Boolean).sort().at(-1) ?? null;
+}
+
 /** Subscribe helper for React components. */
 export function subscribePayrollStatementSent(
   onChange: () => void
@@ -173,9 +199,7 @@ export function subscribePayrollStatementSent(
   if (typeof window === "undefined") return () => {};
   const handler = () => onChange();
   window.addEventListener(PAYROLL_STATEMENT_SENT_CHANGED_EVENT, handler);
-  window.addEventListener("storage", handler);
   return () => {
     window.removeEventListener(PAYROLL_STATEMENT_SENT_CHANGED_EVENT, handler);
-    window.removeEventListener("storage", handler);
   };
 }

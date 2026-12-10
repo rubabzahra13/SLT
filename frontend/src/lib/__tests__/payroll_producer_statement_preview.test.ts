@@ -2,11 +2,10 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { MTDRecord, Order, PayrollAddon, Producer } from "@/types";
 import {
-  PRODUCER_STATEMENT_COLUMNS,
   getProducerFacingPayrollRows,
   generateProducerFacingPayrollCsv,
-  producerStatementColumnsForRows,
 } from "../export-csv";
+import { STATEMENT_COLUMNS } from "../statement-columns";
 
 const mockProducers = [
   {
@@ -116,17 +115,14 @@ describe("Payroll Producer Statement Preview & Single Source of Truth Tests", ()
     assert.equal(rows.length, 1);
     const row = rows[0];
 
-    PRODUCER_STATEMENT_COLUMNS.forEach((col) => {
+    STATEMENT_COLUMNS.forEach((col) => {
       assert.ok(
         col.key in row,
         `Expected key ${col.key} to exist in producer statement row`
       );
-      assert.notEqual(col.key, "subtype");
-      assert.notEqual(col.label, "Subtype");
     });
 
-    const visible = producerStatementColumnsForRows(rows);
-    assert.ok(!visible.some((c) => c.key === "subtype" || c.label === "Subtype"));
+    const visible: readonly { key: string; label: string }[] = STATEMENT_COLUMNS;
     assert.ok(visible.some((c) => c.key === "timeLimit"));
 
     assert.equal(row.programName, "Lions Cheer");
@@ -181,7 +177,7 @@ describe("Payroll Producer Statement Preview & Single Source of Truth Tests", ()
     assert.equal(rows.length, 1);
     const row = rows[0];
 
-    const expectedHeaders = producerStatementColumnsForRows(rows)
+    const expectedHeaders = STATEMENT_COLUMNS
       .map((c) => c.label)
       .join(",");
     assert.ok(
@@ -235,7 +231,7 @@ describe("Payroll Producer Statement Preview & Single Source of Truth Tests", ()
     assert.equal(mattRows[0].producerName, "Matt");
   });
 
-  it("5. Compensation rate is percent in preview rows and CSV (not 0.53 / 1)", () => {
+  it("5. Compensation rate is percent in statement rows (not 0.53 / 1)", () => {
     const ordersWithRates = mockOrders.map((o) =>
       o.id === "ord-1"
         ? {
@@ -267,23 +263,6 @@ describe("Payroll Producer Statement Preview & Single Source of Truth Tests", ()
       "Matt"
     );
     assert.equal(mattRows[0].producerRate, "53%");
-
-    const caseyCsv = generateProducerFacingPayrollCsv(
-      mockMtdRecords,
-      ordersWithRates,
-      mockProducers,
-      "Casey Marlow"
-    );
-    const mattCsv = generateProducerFacingPayrollCsv(
-      mockMtdRecords,
-      ordersWithRates,
-      mockProducers,
-      "Matt"
-    );
-    assert.ok(caseyCsv.includes("100%"), "Casey CSV must include 100%");
-    assert.equal(caseyCsv.includes(",1,"), false, "Casey CSV must not dump raw 1");
-    assert.ok(mattCsv.includes("53%"), "Matt CSV must include 53%");
-    assert.equal(mattCsv.includes("0.53"), false, "Matt CSV must not dump 0.53");
   });
 
   it("keeps only the selected cheer subcategory in statement rows and CSV", () => {
@@ -405,7 +384,12 @@ describe("Payroll Producer Statement Preview & Single Source of Truth Tests", ()
       rows.map((row) => row.programName),
       ["School Cheer Program", "School Cheer Program"]
     );
-    assert.ok(rows.every((row) => String(row.subtype).includes("School Cheer")));
+    // The mix is labelled by its order, the voiceover by its own category.
+    assert.ok(
+      rows.every((row) =>
+        String(row.voiceover?.category ?? row.subtype).includes("School Cheer")
+      )
+    );
     assert.equal(
       rows.some((row) => row.programName === "Alpha Cheer"),
       false

@@ -9,7 +9,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { DataTable, type Column } from "@/components/ui/DataTable";
 import { SoftSelect, type SoftSelectOption } from "@/components/ui/SoftSelect";
 import { formatPrice, titleCase } from "@/lib/data";
-import { formatDisplayDate } from "@/lib/dates";
+import { formatDisplayDate, portalIsoDate } from "@/lib/dates";
 import {
   findProducerByAssignmentKey,
   producerDisplayName,
@@ -23,11 +23,9 @@ import {
 import { getPayrollRecords } from "@/lib/mtd-completion";
 import { scheduleFormFilterLabel } from "@/lib/schedule-filters";
 import {
-  findVoiceoverProgramMatch,
-  voiceoverProgramNames,
-} from "@/lib/voiceover-program-options";
-import { ORDERS_BOARD_PATCH_EVENT } from "@/lib/orders-board-cache";
-import { MTD_BOARD_PATCH_EVENT } from "@/lib/mtd-board-cache";
+  fetchVoiceoverProgramLinkApi,
+  fetchVoiceoverProgramsApi,
+} from "@/lib/api/voiceover-programs";
 import {
   filterPayrollAddonsForForm,
   voiceoverCategoryBucketForForm,
@@ -273,7 +271,7 @@ export function VoiceoversPanel({
         render: (addon) => (
           <span className="text-[12px] tabular-nums text-brand-ink-secondary">
             {addon.createdAt
-              ? formatDisplayDate(addon.createdAt.slice(0, 10))
+              ? formatDisplayDate(portalIsoDate(addon.createdAt))
               : "-"}
           </span>
         ),
@@ -505,21 +503,6 @@ function VoiceoverEntryModal({
   const [producerMenuOpen, setProducerMenuOpen] = useState(false);
   const [originalProducerMenuOpen, setOriginalProducerMenuOpen] = useState(false);
   const [programMenuOpen, setProgramMenuOpen] = useState(false);
-  /** Bumps when Orders/MTD board caches change so program names stay live. */
-  const [cacheTick, setCacheTick] = useState(0);
-
-  useEffect(() => {
-    if (!open) return;
-    const bump = () => setCacheTick((n) => n + 1);
-    bump();
-    window.addEventListener(ORDERS_BOARD_PATCH_EVENT, bump);
-    window.addEventListener(MTD_BOARD_PATCH_EVENT, bump);
-    return () => {
-      window.removeEventListener(ORDERS_BOARD_PATCH_EVENT, bump);
-      window.removeEventListener(MTD_BOARD_PATCH_EVENT, bump);
-    };
-  }, [open]);
-
   const orderById = useMemo(
     () => new Map(allOrders.map((o) => [o.id, o])),
     [allOrders]
@@ -556,18 +539,37 @@ function VoiceoverEntryModal({
     [producers]
   );
 
+  // Loaded each time the form opens, so new orders show and archived ones drop.
+  const [programNames, setProgramNames] = useState<string[] | null>(null);
+  const [programLoadError, setProgramLoadError] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setProgramLoadError(false);
+    fetchVoiceoverProgramsApi().then(
+      (names) => {
+        if (!cancelled) setProgramNames(names);
+      },
+      () => {
+        if (!cancelled) setProgramLoadError(true);
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
   const programOptions: SoftSelectOption[] = useMemo(() => {
-    const names = voiceoverProgramNames(allOrders, mtdRecords);
+    const names = [...(programNames ?? [])];
     const current = programName.trim();
     if (
       current &&
       !names.some((name) => name.toUpperCase() === current.toUpperCase())
     ) {
-      names.push(current);
-      names.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+      names.unshift(current);
     }
     return names.map((name) => ({ value: name, label: titleCase(name) }));
-  }, [allOrders, mtdRecords, programName, cacheTick]);
+  }, [programNames, programName]);
 
   function switchForm(next: OrderFormType | "all") {
     if (next === "all") return;
@@ -693,29 +695,35 @@ function VoiceoverEntryModal({
     const danceScope =
       form === "school-all-star-dance" ? danceSubtype : null;
 
-    const linked = findVoiceoverProgramMatch(programName, allOrders, mtdRecords, {
-      formType: form,
-      cheerSubtype: cheerScope ?? "all",
-      danceSubtype: danceScope ?? "all",
-    });
-
-    // Only attach FKs that exist in the client lists. Never send a record's
-    // orderId/id as order_id — that UUID may be gone from `orders` (FK 500).
-    const orderId = linked.order?.id ?? null;
-    const mtdId = linked.record?.id ?? null;
-
     setSaving(true);
     try {
+      let linked = await fetchVoiceoverProgramLinkApi({
+        name: programName.trim(),
+        formType: form,
+        cheerSubtype: cheerScope,
+        danceSubtype: danceScope,
+      });
+      // Editing re-creates the add-on: keep its links if the program has since
+      // been archived and no longer matches.
+      if (
+        !linked.orderId &&
+        editing &&
+        editing.programName?.trim().toUpperCase() ===
+          programName.trim().toUpperCase()
+      ) {
+        linked = {
+          orderId: editing.orderId ?? null,
+          mtdId: editing.mtdId ?? null,
+          teamName: editing.teamName ?? null,
+          contactName: editing.contactName ?? null,
+        };
+      }
       await onSave({
-        orderId,
-        mtdId,
+        orderId: linked.orderId,
+        mtdId: linked.mtdId,
         programName: programName.trim(),
-        teamName:
-          linked.order?.teamName?.trim() ||
-          (linked.record as { teamName?: string } | null)?.teamName?.trim() ||
-          null,
-        contactName:
-          linked.order?.contactName || linked.record?.contactName || null,
+        teamName: linked.teamName?.trim() || null,
+        contactName: linked.contactName || null,
         category,
         formType: form,
         cheerFormSubtype: cheerScope,
@@ -818,6 +826,9 @@ function VoiceoverEntryModal({
                 setProducerMenuOpen(false);
               }}
             />
+            <p className="mt-1.5 text-[11px] leading-snug text-brand-ink-tertiary">
+              The producer who performed the voiceover and receives the payment.
+            </p>
           </div>
 
           <div>
@@ -854,6 +865,9 @@ function VoiceoverEntryModal({
                 setOriginalProducerMenuOpen(false);
               }}
             />
+            <p className="mt-1.5 text-[11px] leading-snug text-brand-ink-tertiary">
+              The producer originally assigned to the voiceover.
+            </p>
           </div>
 
           <div>
@@ -867,9 +881,13 @@ function VoiceoverEntryModal({
               placement="below"
               searchPlaceholder="Search programs…"
               placeholder={
-                programOptions.length === 0
-                  ? "No programs in the system…"
-                  : "Select program…"
+                programLoadError
+                  ? "Programs could not be loaded"
+                  : programNames === null
+                    ? "Loading programs…"
+                    : programOptions.length === 0
+                      ? "No programs in the system…"
+                      : "Select program…"
               }
               value={programName}
               options={programOptions}

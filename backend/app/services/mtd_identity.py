@@ -249,6 +249,10 @@ def order_projection_for_mtd(order: Optional[Order]) -> dict[str, Any]:
         projected["varsity_viroc_customer"] = getattr(
             order, "varsity_viroc_customer", None
         )
+        # Payroll Mix Length column and statements read this off the board row.
+        projected["time_length_of_mix"] = getattr(
+            order, "time_length_of_mix", None
+        )
     return projected
 
 

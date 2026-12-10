@@ -26,6 +26,7 @@ export interface BackendPayrollAddon {
   original_producer_initials?: string | null;
   notes?: string | null;
   created_at: string;
+  paid_at?: string | null;
 }
 
 function normalizePayrollAddon(raw: BackendPayrollAddon): PayrollAddon {
@@ -65,6 +66,7 @@ function normalizePayrollAddon(raw: BackendPayrollAddon): PayrollAddon {
     originalProducerInitials: raw.original_producer_initials ?? null,
     notes: raw.notes ?? null,
     createdAt: raw.created_at,
+    paidAt: raw.paid_at ?? null,
   };
 }
 
@@ -76,6 +78,8 @@ type FetchPayrollAddonsOptions = {
   scope?: "unpaid_linked" | "payroll_linked";
   /** Rush/misc for these MTD ids only (archive page). */
   mtdIds?: string[];
+  /** Payroll Archive (paid) rows instead of the ones still to be paid. */
+  paid?: boolean;
   /** Only rows created within the last N days. */
   sinceDays?: number;
   pageSize?: number;
@@ -91,6 +95,7 @@ function payrollAddonsListPath(options?: FetchPayrollAddonsOptions): string {
   if (options?.sinceDays != null) {
     qs.set("since_days", String(options.sinceDays));
   }
+  if (options?.paid) qs.set("paid", "true");
   const q = qs.toString();
   return q ? `/api/payroll-addons?${q}` : "/api/payroll-addons";
 }
@@ -120,20 +125,27 @@ export async function fetchPayrollAddonsForMtdIdsApi(
 }
 
 /**
- * Voiceovers within a recent window (Send / VO tabs).
- * Default 14 days = Send "2 Weeks". Cap at 366 to match API + "1 Year".
+ * Voiceovers: every one still to be paid, or the paid ones for the Archive.
+ * No date window: an old unpaid voiceover must not disappear.
  */
 export async function fetchVoiceoverAddonsApi(
   token?: string | null,
-  opts?: { sinceDays?: number }
+  opts?: { paid?: boolean }
 ): Promise<PayrollAddon[]> {
-  const raw = opts?.sinceDays ?? 14;
-  const sinceDays = Math.max(1, Math.min(366, Math.floor(raw)));
   return fetchPayrollAddonsScopedApi({
     token,
     addonType: "voiceover",
-    sinceDays,
+    paid: opts?.paid,
   });
+}
+
+export async function markVoiceoversPaidApi(ids: string[]): Promise<void> {
+  // The endpoint takes up to 500 at a time.
+  for (let i = 0; i < ids.length; i += 500) {
+    await apiClient.post("/api/payroll-addons/mark-paid", {
+      ids: ids.slice(i, i + 500),
+    });
+  }
 }
 
 export async function fetchPayrollAddonsScopedApi(

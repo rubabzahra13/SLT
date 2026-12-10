@@ -28,6 +28,7 @@ class PayrollAddonOut(BaseModel):
     original_producer_initials: Optional[str] = None
     notes: Optional[str] = None
     created_at: datetime
+    paid_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
@@ -83,6 +84,10 @@ class PayrollAddonCreate(BaseModel):
             ).strip():
                 raise ValueError("Dance voiceovers require dance_form_subtype.")
         return self
+
+
+class VoiceoverMarkPaid(BaseModel):
+    ids: list[UUID] = Field(..., min_length=1, max_length=500)
 
 
 class PayrollAddonUpdate(BaseModel):

@@ -15,7 +15,6 @@ import {
   X,
 } from "lucide-react";
 import {
-  producerStatementColumnsForRows,
   type ProducerFacingPayrollRow,
 } from "@/lib/export-csv";
 import {
@@ -24,6 +23,9 @@ import {
   MAIL_TEASER_ROW_CAP,
   type PayrollMailDraft,
 } from "@/lib/producer-payroll-mail";
+import {
+  statementSections,
+} from "@/lib/statement-columns";
 import {
   packStatementFile,
   triggerStatementFileDownload,
@@ -111,7 +113,6 @@ function PayrollAttachmentViewer({
     producerName,
     periodLabel,
   });
-  const teaserRows = presentation.rows.slice(0, MAIL_PREVIEW_TEASER_ROWS);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
@@ -188,154 +189,82 @@ function PayrollAttachmentViewer({
 
       <div className="min-h-0 flex-1 overflow-auto bg-brand-bg/50 p-4">
         <div className="overflow-hidden rounded-xl border border-brand-line/70 bg-white shadow-[var(--shadow-premium-sm)]">
-          <div className="bg-brand-signature px-4 py-3.5">
-            <p className="text-[15px] font-bold tracking-[-0.02em] text-white">
-              {presentation.title}
-            </p>
-          </div>
-          <div className="bg-brand-blue px-4 py-2.5">
-            <p className="text-[12px] font-semibold text-brand-ink">
-              {presentation.subtitle}
-            </p>
-          </div>
-          <p className="border-b border-brand-line/50 px-4 py-2 text-[11px] text-brand-ink-secondary">
-            {presentation.metaLine}
-          </p>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-max border-collapse text-left">
-              <thead>
-                <tr className="bg-brand-blue-soft">
-                  {presentation.columns.map((column) => (
-                    <th
-                      key={column.key}
-                      className={clsx(
-                        "whitespace-nowrap border-b border-brand-blue/40 px-3 py-2.5 text-[10px] font-bold uppercase tracking-wider text-brand-ink",
-                        column.money && "text-right"
-                      )}
-                    >
-                      {column.label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {presentation.rows.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={Math.max(presentation.columns.length, 1)}
-                      className="px-3 py-8 text-center text-[12px] text-brand-ink-tertiary"
-                    >
-                      No line items in this attachment.
-                    </td>
-                  </tr>
-                ) : (
-                  teaserRows.map((row, index) => (
-                    <tr
-                      key={presentation.sourceRows[index]?.recId || index}
-                      className={clsx(
-                        "border-b border-brand-line/40",
-                        index % 2 === 1 ? "bg-brand-surface" : "bg-white"
-                      )}
-                    >
-                      {presentation.columns.map((column) => {
-                        const value = row[column.key] || "";
-                        const isProgram = column.key === "programName";
-                        const isTotal = column.key === "totalPayout";
-                        return (
-                          <td
-                            key={column.key}
-                            className={clsx(
-                              "whitespace-nowrap px-3 py-2 text-[12px]",
-                              column.money && "text-right tabular-nums",
-                              isProgram && "font-semibold text-brand-ink",
-                              isTotal && "font-semibold text-brand-success",
-                              !isProgram &&
-                                !isTotal &&
-                                "text-brand-ink-secondary"
-                            )}
-                          >
-                            {value}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-          <IncompletePreviewNotice
-            shown={teaserRows.length}
-            total={presentation.rows.length}
-            noun="line items"
-          />
+          <SectionTeasers rows={rows} />
         </div>
       </div>
     </div>
   );
 }
 
-function PayrollMailTablePreview({ rows }: { rows: ProducerFacingPayrollRow[] }) {
-  const columns = producerStatementColumnsForRows(rows);
-  const teaserRows = rows.slice(0, MAIL_PREVIEW_TEASER_ROWS);
+/** First few lines of each sheet, same sections as the email and file. */
+function SectionTeasers({ rows }: { rows: ProducerFacingPayrollRow[] }) {
+  const teaser = rows.slice(0, MAIL_PREVIEW_TEASER_ROWS);
   return (
-    <div className="overflow-hidden rounded-xl border border-brand-line/60 bg-white">
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[960px] border-collapse text-left">
-          <thead>
-            <tr className="border-b border-brand-line/60 bg-brand-signature/8">
-              {columns.map((column) => (
-                <th
-                  key={column.key}
-                  className="whitespace-nowrap px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-brand-ink-secondary"
-                >
-                  {column.label}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-brand-line/40">
-            {rows.length === 0 ? (
-              <tr>
-                <td
-                  colSpan={Math.max(columns.length, 1)}
-                  className="px-3 py-6 text-center text-[12px] text-brand-ink-tertiary"
-                >
-                  No completed mixes in this pay period.
-                </td>
-              </tr>
-            ) : (
-              teaserRows.map((row, index) => (
-                <tr key={row.recId || index} className="bg-white even:bg-brand-bg/30">
-                  {columns.map((column) => {
-                    const value = String(row[column.key] ?? "-");
-                    const isProgram = column.key === "programName";
-                    const isTotal = column.key === "totalPayout";
-                    return (
-                      <td
-                        key={column.key}
-                        className={clsx(
-                          "whitespace-nowrap px-3 py-2 text-[11px]",
-                          isProgram && "font-semibold text-brand-ink",
-                          isTotal && "font-semibold text-brand-success",
-                          !isProgram && !isTotal && "text-brand-ink-secondary"
-                        )}
-                      >
-                        {value}
-                      </td>
-                    );
-                  })}
+    <>
+      {statementSections(teaser).map((section) => (
+        <div key={section.id}>
+          <p className="px-3 py-1.5 text-[11px] font-semibold text-brand-ink">
+            {section.id === "mixes" ? "Mix Orders" : "Voiceovers"}
+          </p>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-max border-collapse text-left">
+              <thead>
+                <tr className="border-b border-brand-line/60 bg-brand-signature/8">
+                  {section.columns.map((column) => (
+                    <th
+                      key={column.key}
+                      className="whitespace-nowrap px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-brand-ink-secondary"
+                    >
+                      {column.label}
+                    </th>
+                  ))}
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+              </thead>
+              <tbody className="divide-y divide-brand-line/40">
+                {section.rows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={section.columns.length}
+                      className="px-3 py-6 text-center text-[12px] text-brand-ink-tertiary"
+                    >
+                      No line items in this pay period.
+                    </td>
+                  </tr>
+                ) : (
+                  section.rows.map((row, index) => (
+                    <tr
+                      key={section.rowIds[index] || index}
+                      className="bg-white even:bg-brand-bg/30"
+                    >
+                      {section.columns.map((column) => (
+                        <td
+                          key={column.key}
+                          className="whitespace-nowrap px-3 py-2 text-[11px] text-brand-ink-secondary"
+                        >
+                          {row[column.key]}
+                        </td>
+                      ))}
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ))}
       <IncompletePreviewNotice
-        shown={teaserRows.length}
+        shown={teaser.length}
         total={rows.length}
         noun="line items"
       />
+    </>
+  );
+}
+
+function PayrollMailTablePreview({ rows }: { rows: ProducerFacingPayrollRow[] }) {
+  return (
+    <div className="overflow-hidden rounded-xl border border-brand-line/60 bg-white">
+      <SectionTeasers rows={rows} />
     </div>
   );
 }

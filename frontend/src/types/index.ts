@@ -1108,6 +1108,8 @@ export const EDITOR_NAMES = [
 
 export type PayrollAddon = {
   id: string;
+  /** Voiceovers only: set once marked paid (Payroll Archive). */
+  paidAt?: string | null;
   programName: string;
   contactName?: string | null;
   teamName?: string | null;

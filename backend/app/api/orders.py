@@ -382,6 +382,7 @@ def get_orders(
     status: str | None = None,
     scope: str | None = None,
     since_days: int | None = None,
+    ids: str | None = None,
     page_size: int = Depends(page_size_query),
     page_token: str | None = Depends(page_token_query),
     db: Session = Depends(get_db),
@@ -389,6 +390,15 @@ def get_orders(
     query = db.query(Order).order_by(Order.created_at.desc(), Order.id.asc())
     query = _apply_orders_scope(query, scope)
     query = _apply_created_since_days(query, since_days)
+    if ids is not None:
+        # Exact rows, e.g. the orders behind the payroll statements.
+        wanted = []
+        for raw in ids.split(",")[:200]:
+            try:
+                wanted.append(uuid.UUID(raw.strip()))
+            except ValueError:
+                continue
+        query = query.filter(Order.id.in_(wanted))
     if cheer_form_subtype and cheer_form_subtype != "all":
         query = query.filter(Order.cheer_form_subtype == cheer_form_subtype)
     elif form_type:

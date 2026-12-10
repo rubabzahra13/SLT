@@ -1,3 +1,5 @@
+import logging
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, EmailStr, Field
@@ -6,10 +8,12 @@ from typing import List, Optional
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.api.auth import require_full_access
+from app.api.auth import get_current_user, require_full_access
 from app.models.user import User
 from app.services.gmail_service import GmailService
+from app.services.statement_sends import first_sent_times, record_send
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -19,12 +23,19 @@ class EmailAttachmentRequest(BaseModel):
     mime_type: str = Field(default="text/csv", min_length=3, max_length=128)
 
 
+class StatementRef(BaseModel):
+    producer: str = Field(min_length=1, max_length=120)
+    row_ids: List[str] = Field(max_length=10000)
+
+
 class SendEmailRequest(BaseModel):
     to_email: EmailStr
     subject: str = Field(min_length=1, max_length=998)
     body: str = Field(min_length=1)
     html_body: Optional[str] = None
     attachments: Optional[List[EmailAttachmentRequest]] = None
+    # Set for payroll statements so the send time is recorded for everyone.
+    statement: Optional[StatementRef] = None
 
 
 @router.get("/gmail/connect")
@@ -210,12 +221,36 @@ def send_email_via_gmail(
             html_body=payload.html_body,
             attachments=attachments,
         )
-        return {
-            "success": True,
-            "message": f"Email sent successfully to {payload.to_email}",
-        }
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Email could not be sent. Please check the Google connection and try again. ({e})",
         )
+
+    sent_at = datetime.now(timezone.utc)
+    if payload.statement:
+        try:
+            record_send(
+                db,
+                producer=payload.statement.producer,
+                row_ids=payload.statement.row_ids,
+                sent_at=sent_at,
+                sent_by=user.id,
+            )
+        except Exception:
+            # The email is already out: reporting failure would invite a resend.
+            db.rollback()
+            logger.exception("Statement sent but its send time was not saved")
+    return {
+        "success": True,
+        "message": f"Email sent successfully to {payload.to_email}",
+        "sent_at": sent_at.isoformat(),
+    }
+
+
+@router.get("/gmail/statement-sends")
+def statement_send_times(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    return {"sent": first_sent_times(db)}

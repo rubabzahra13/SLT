@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -6,6 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import false, or_
 from sqlalchemy.orm import Session
 
+from app.api.auth import get_current_user, require_full_access
 from app.core.database import get_db
 from app.lib.delete_norm import allow_missing_query, missing_or_found
 from app.lib.pagination import page_size_query, page_token_query, paginate_query
@@ -13,13 +15,16 @@ from app.lib.producer_assignment import resolve_producer_by_assignment_key
 from app.models.mtd_record import MTDRecord
 from app.models.payroll_addon import PayrollAddon
 from app.models.order import Order
+from app.models.user import User
 from app.schemas.payroll_addon import (
     PayrollAddonCreate,
     PayrollAddonOut,
     PayrollAddonUpdate,
+    VoiceoverMarkPaid,
 )
 from app.services.rush_fee import RushFeeValidationError, apply_rush_fee_fields
 from app.services.statement_invalidation import mark_statement_month_stale
+from app.services.voiceover_programs import list_program_names, match_program
 
 router = APIRouter()
 
@@ -182,12 +187,15 @@ def list_payroll_addons(
         le=366,
         description="Only rows created within the last N days",
     ),
+    # false = still to be paid; true = Payroll Archive.
+    paid: bool = False,
     db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
 ):
     """Return payroll add-ons ordered by creation date descending (AIP-158)."""
-    from datetime import datetime, timedelta, timezone
-
-    query = db.query(PayrollAddon)
+    query = db.query(PayrollAddon).filter(
+        PayrollAddon.paid_at.isnot(None) if paid else PayrollAddon.paid_at.is_(None)
+    )
     scope_key = (scope or "").strip().lower()
     type_key = (addon_type or "").strip().lower() or None
     id_list = _parse_uuid_list(mtd_ids)
@@ -229,9 +237,60 @@ def list_payroll_addons(
     )
 
 
+@router.get("/payroll-addons/program-options")
+def voiceover_program_options(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    return {"names": list_program_names(db)}
+
+
+@router.get("/payroll-addons/program-match")
+def voiceover_program_match(
+    name: str = Query(..., min_length=1),
+    form_type: str | None = None,
+    cheer_form_subtype: str | None = None,
+    dance_form_subtype: str | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    return match_program(
+        db,
+        name,
+        form_type=form_type,
+        cheer_form_subtype=cheer_form_subtype,
+        dance_form_subtype=dance_form_subtype,
+    )
+
+
+@router.post("/payroll-addons/mark-paid", response_model=PayrollAddonListResponse)
+def mark_voiceovers_paid(
+    payload: VoiceoverMarkPaid,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_full_access),
+):
+    """Move voiceovers to the Payroll Archive. Already-paid ones keep their date."""
+    addons = (
+        db.query(PayrollAddon)
+        .filter(
+            PayrollAddon.id.in_(payload.ids),
+            PayrollAddon.addon_type == "voiceover",
+        )
+        .all()
+    )
+    now = datetime.now(timezone.utc)
+    for addon in addons:
+        if addon.paid_at is None:
+            addon.paid_at = now
+            _invalidate_statement_for_addon(db, addon, "paid")
+    db.commit()
+    return PayrollAddonListResponse(payroll_addons=addons)
+
+
 @router.post("/payroll-addons", response_model=PayrollAddonOut, status_code=201)
 def create_payroll_addon(
-    payload: PayrollAddonCreate, db: Session = Depends(get_db)
+    payload: PayrollAddonCreate, db: Session = Depends(get_db),
+    _: User = Depends(require_full_access),
 ):
     """Create a standalone or row-level payroll add-on (voiceover, rush fee, or misc)."""
     data = payload.model_dump()
@@ -280,6 +339,7 @@ def update_payroll_addon(
     addon_id: uuid.UUID,
     payload: PayrollAddonUpdate,
     db: Session = Depends(get_db),
+    _: User = Depends(require_full_access),
 ):
     """Update rush-fee quantity, unit amount, or the order-specific rate override."""
     addon = db.query(PayrollAddon).filter(PayrollAddon.id == addon_id).first()
@@ -347,6 +407,7 @@ def delete_payroll_addon(
     addon_id: uuid.UUID,
     db: Session = Depends(get_db),
     allow_missing: bool = Depends(allow_missing_query),
+    _: User = Depends(require_full_access),
 ):
     """Delete a payroll add-on by ID (AIP-135 allow_missing)."""
     addon = db.query(PayrollAddon).filter(PayrollAddon.id == addon_id).first()

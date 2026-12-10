@@ -13,6 +13,7 @@ from app.models.email_connection import EmailConnection
 from app.models.payroll_addon import PayrollAddon
 from app.models.studio_settings import StudioHoliday, StudioPersonalReason, EmailTemplate
 from app.models.statement_file import StatementChangeLog, StatementMonthFile
+from app.models.statement_send import StatementSend
 
 __all__ = [
     "Base",
@@ -34,4 +35,5 @@ __all__ = [
     "EmailTemplate",
     "StatementMonthFile",
     "StatementChangeLog",
+    "StatementSend",
 ]

@@ -43,6 +43,13 @@ export function toIsoDateString(value?: string | null): string {
 /** Order clocks are shown in US Central Time (CST/CDT). */
 export const DISPLAY_TIME_ZONE = "America/Chicago";
 
+/** Calendar day (YYYY-MM-DD) a timestamp falls on in the portal's timezone. */
+export function portalIsoDate(value?: string | null): string {
+  const date = new Date(String(value || ""));
+  if (Number.isNaN(date.getTime())) return toIsoDateString(value);
+  return date.toLocaleDateString("en-CA", { timeZone: DISPLAY_TIME_ZONE });
+}
+
 export function formatDisplayDate(value?: string | null): string {
   const iso = toIsoDateString(value);
   if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return value?.trim() || "-";

@@ -6,7 +6,6 @@ import {
   generateProducerFacingPayrollCsv,
   getProducerFacingPayrollRows,
   isVoiceoverOnlyStatement,
-  producerStatementColumnsForRows,
 } from "../export-csv";
 import { getPayrollSendProducerNames } from "../payroll-send-filters";
 import { groupVoiceoversByProducer } from "../voiceover-groups";
@@ -117,11 +116,6 @@ describe("Original producer is context only", () => {
       [voiceover()]
     );
     assert.equal(isVoiceoverOnlyStatement(rows), true);
-    const labels = producerStatementColumnsForRows(rows).map((col) => col.label);
-    assert.ok(labels.includes("VO Producer"));
-    assert.ok(labels.includes("Original Producer"));
-    assert.equal(labels.includes("Voiceover Compensation"), false);
-
     const csv = generateProducerFacingPayrollCsv(
       records,
       orders,
@@ -131,10 +125,11 @@ describe("Original producer is context only", () => {
       [voiceover()]
     );
     const header = csv.split("\r\n")[0];
-    assert.ok(header.includes("VO Producer"));
-    assert.ok(header.includes("Original Producer"));
-    assert.ok(csv.includes("Griffin"));
-    assert.ok(csv.includes("Ann"));
+    // Statements carry the fixed 13 columns only.
+    assert.equal(header.includes("VO Producer"), false);
+    assert.equal(header.includes("Original Producer"), false);
+    assert.equal(rows[0].voProducer, "Griffin");
+    assert.equal(rows[0].originalProducer, "Ann");
   });
 
   it("keeps the recipient and amount when only the original producer changes", () => {

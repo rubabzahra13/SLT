@@ -10,6 +10,8 @@ export type GmailStatusResponse = {
 export type GenericResponse = {
   success: boolean;
   message: string;
+  /** Set by /gmail/send: when Gmail accepted the message. */
+  sent_at?: string;
 };
 
 function authHeaders(token?: string | null): Record<string, string> {
@@ -83,6 +85,8 @@ export type SendGmailEmailPayload = {
   body: string;
   html_body?: string;
   attachments?: SendGmailEmailAttachment[];
+  /** Payroll statements only: lets the server record who was sent what. */
+  statement?: { producer: string; row_ids: string[] };
 };
 
 export async function sendGmailEmail(

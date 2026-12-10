@@ -60,6 +60,7 @@ class MTDRecordSchema(BaseModel):
     cheer_form_subtype: Optional[str] = None
     dance_form_subtype: Optional[str] = None
     varsity_viroc_customer: Optional[str] = None
+    time_length_of_mix: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

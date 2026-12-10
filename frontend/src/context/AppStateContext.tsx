@@ -160,6 +160,7 @@ import {
   fetchPayrollAddonsForMtdIdsApi,
   fetchPayrollLinkedAddonsApi,
   fetchVoiceoverAddonsApi,
+  markVoiceoversPaidApi,
   fetchStudioPersonalReasonsApi,
   fetchEmailTemplatesApi,
   saveSecretMenuPricingApi,
@@ -253,13 +254,10 @@ type AppStateContextValue = {
    * Rush/misc for visible archive (or board) MTD ids only.
    */
   ensureAddonsForMtdIdsLoaded: (mtdIds: string[]) => Promise<void>;
-  /**
-   * Recent voiceovers only (default last 42 days). Call from VO / Send tabs.
-   */
-  ensureVoiceoverAddonsLoaded: (opts?: {
-    force?: boolean;
-    sinceDays?: number;
-  }) => Promise<void>;
+  /** (Re)load every unpaid voiceover. Call when a Payroll tab opens. */
+  ensureVoiceoverAddonsLoaded: () => Promise<void>;
+  /** Move voiceovers to the Payroll Archive. */
+  markVoiceoversPaid: (ids: string[]) => Promise<void>;
   /**
    * Admin Match Orders: link a Magento form into an unmatched manual slot
    * (form SoT). Replaces the old automatic name-merge.
@@ -798,8 +796,6 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const archivedPayrollLoadPromiseRef = useRef<Promise<void> | null>(null);
   const payrollLinkedAddonsLoadedRef = useRef(false);
   const payrollLinkedAddonsLoadPromiseRef = useRef<Promise<void> | null>(null);
-  const voiceoverAddonsLoadedRef = useRef(false);
-  const voiceoverAddonsSinceDaysRef = useRef<number | null>(null);
   const voiceoverAddonsLoadPromiseRef = useRef<Promise<void> | null>(null);
   const loadedAddonMtdIdsRef = useRef<Set<string>>(new Set());
 
@@ -3335,56 +3331,23 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
-  const ensureVoiceoverAddonsLoaded = useCallback(
-    async (opts?: { force?: boolean; sinceDays?: number }) => {
-      // Cap matches API le=366. Default = Send "2 Weeks" (lean egress).
-      const sinceDays = Math.max(
-        1,
-        Math.min(366, Math.floor(opts?.sinceDays ?? 14))
-      );
-      const loadedDays = voiceoverAddonsSinceDaysRef.current;
-      // Already holding a window at least this wide — reuse (client period
-      // filter); avoid refetch when narrowing 1y → 2w.
-      if (
-        !opts?.force &&
-        voiceoverAddonsLoadedRef.current &&
-        loadedDays != null &&
-        loadedDays >= sinceDays
-      ) {
-        return;
-      }
-      if (opts?.force || loadedDays !== sinceDays) {
-        voiceoverAddonsLoadedRef.current = false;
-        voiceoverAddonsLoadPromiseRef.current = null;
-      }
-      if (voiceoverAddonsLoadedRef.current) return;
-      if (voiceoverAddonsLoadPromiseRef.current) {
-        await voiceoverAddonsLoadPromiseRef.current;
-        return;
-      }
-      const loadPromise = (async () => {
-        const voiceovers = await fetchVoiceoverAddonsApi(undefined, {
-          sinceDays,
-        });
-        voiceoverAddonsLoadedRef.current = true;
-        voiceoverAddonsSinceDaysRef.current = sinceDays;
-        if (voiceovers.length === 0) return;
-        setPayrollAddons((prev) => {
-          // Replace older VO window with the requested window; keep rush/misc.
-          const keep = prev.filter((a) => a.addonType !== "voiceover");
-          return dedupePayrollAddons([...keep, ...voiceovers]);
-        });
-      })();
-      voiceoverAddonsLoadPromiseRef.current = loadPromise;
-      try {
-        await loadPromise;
-      } catch (err) {
-        voiceoverAddonsLoadPromiseRef.current = null;
-        throw err;
-      }
-    },
-    []
-  );
+  const ensureVoiceoverAddonsLoaded = useCallback(async () => {
+    // One request at a time; always refetch so paid ones drop out.
+    voiceoverAddonsLoadPromiseRef.current ??= (async () => {
+      const voiceovers = await fetchVoiceoverAddonsApi();
+      setPayrollAddons((prev) => {
+        // Keep rush/misc and any voiceover still being saved.
+        const keep = prev.filter(
+          (a) =>
+            a.addonType !== "voiceover" || a.id.startsWith("pending-addon-")
+        );
+        return dedupePayrollAddons([...keep, ...voiceovers]);
+      });
+    })().finally(() => {
+      voiceoverAddonsLoadPromiseRef.current = null;
+    });
+    await voiceoverAddonsLoadPromiseRef.current;
+  }, []);
 
   const receiveOrder = useCallback(
     (order: Order) => {
@@ -5385,6 +5348,18 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     [isViewOnly]
   );
 
+  const markVoiceoversPaid = useCallback(
+    async (ids: string[]): Promise<void> => {
+      if (isViewOnly) throw new Error("View-only accounts cannot mark payroll paid.");
+      const saved = ids.filter((id) => !id.startsWith("pending-addon-"));
+      if (saved.length === 0) return;
+      await markVoiceoversPaidApi(saved);
+      const paid = new Set(saved);
+      setPayrollAddons((prev) => prev.filter((a) => !paid.has(a.id)));
+    },
+    [isViewOnly]
+  );
+
   const removePayrollAddon = useCallback(
     async (id: string): Promise<void> => {
       if (isViewOnly) throw new Error("View-only accounts cannot delete payroll items.");
@@ -5583,6 +5558,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       addPayrollAddon,
       updatePayrollAddon,
       removePayrollAddon,
+      markVoiceoversPaid,
       addManualScheduleEntry,
       addNotification,
       addAlert,
@@ -5646,6 +5622,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       addPayrollAddon,
       updatePayrollAddon,
       removePayrollAddon,
+      markVoiceoversPaid,
       addManualScheduleEntry,
       addNotification,
       addAlert,

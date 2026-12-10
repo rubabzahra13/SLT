@@ -103,12 +103,10 @@ export function ProducerVoiceoversModal({
             >
               <span className="min-w-0 flex-1 truncate font-medium tracking-[-0.01em] text-brand-ink">
                 {row.programName || "Voiceover"}
-                {row.category ? (
-                  <span className="font-normal text-brand-ink-tertiary">
-                    {" "}
-                    · {row.category}
-                  </span>
-                ) : null}
+                <span className="font-normal text-brand-ink-tertiary">
+                  {" "}
+                  · {row.voiceover?.category ?? row.category}
+                </span>
               </span>
               <span className="shrink-0 font-semibold tabular-nums tracking-tight text-brand-ink">
                 {row.totalPayout}

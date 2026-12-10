@@ -13,6 +13,7 @@ type MarkPaidConfirmModalProps = {
   /** Bulk: move every unpaid mix for one producer. */
   producerName?: string | null;
   mixCount?: number;
+  voiceoverCount?: number;
   onClose: () => void;
   onConfirm: () => void;
 };
@@ -22,6 +23,7 @@ export function MarkPaidConfirmModal({
   record = null,
   producerName = null,
   mixCount = 0,
+  voiceoverCount = 0,
   onClose,
   onConfirm,
 }: MarkPaidConfirmModalProps) {
@@ -40,12 +42,20 @@ export function MarkPaidConfirmModal({
     };
   }, [open]);
 
-  const isBulk = Boolean(producerName) && mixCount > 0 && !record;
+  const isBulk =
+    Boolean(producerName) && mixCount + voiceoverCount > 0 && !record;
   if (!mounted || !open || (!record && !isBulk)) return null;
 
   const assigned = record ? getDisplayAssignedProducer(record) : producerName;
   const invoice = record?.invoice?.trim();
-  const mixLabel = `${mixCount} mix${mixCount === 1 ? "" : "es"}`;
+  const mixLabel = [
+    mixCount > 0 ? `${mixCount} mix${mixCount === 1 ? "" : "es"}` : "",
+    voiceoverCount > 0
+      ? `${voiceoverCount} voiceover${voiceoverCount === 1 ? "" : "s"}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" and ");
 
   return createPortal(
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">

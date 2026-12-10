@@ -1,14 +1,15 @@
 import { formatDisplayDate } from "@/lib/dates";
 import { todayIso } from "@/lib/date-filters";
 import {
-  buildXlsx,
+  buildXlsxWorkbook,
   bytesToBase64,
   type ExcelColumnDef,
 } from "@/lib/excel-xlsx";
+import type { ProducerFacingPayrollRow } from "@/lib/export-csv";
 import {
-  producerStatementColumnsForRows,
-  type ProducerFacingPayrollRow,
-} from "@/lib/export-csv";
+  statementSections,
+  type StatementSection,
+} from "@/lib/statement-columns";
 import type { Producer } from "@/types";
 import {
   applyEmailTemplate,
@@ -41,62 +42,15 @@ function htmlMultiline(value: string): string {
   return escapeHtml(value).replace(/\n/g, "<br />");
 }
 
-function cellValue(row: ProducerFacingPayrollRow, key: string): string {
-  const value = row[key as keyof ProducerFacingPayrollRow];
-  const text = String(value ?? "").trim();
-  if (!text || text === "-" || text === "None") return "";
-  return text;
-}
-
-const MONEY_KEYS = new Set<string>([
-  "voiceoverAddon",
-  "rushFee",
-  "voiceoverPayout",
-  "rushPayout",
-  "miscellaneousAdjustment",
-  "danceExtraSongsPayout",
-  "danceExtraSongTimePayout",
-  "totalPayout",
-]);
-
-export type PayrollAttachmentColumn = ExcelColumnDef & {
-  key: keyof ProducerFacingPayrollRow | string;
-};
-
 /** Shared model for in-app View + emailed .xlsx — keep these identical. */
 export type PayrollAttachmentPresentation = {
   title: string;
   subtitle: string;
   metaLine: string;
-  columns: PayrollAttachmentColumn[];
-  /** Display-ready cell values keyed like statement rows. */
-  rows: Record<string, string>[];
+  /** One per worksheet. */
+  sections: StatementSection[];
   sourceRows: ProducerFacingPayrollRow[];
 };
-
-function payrollExcelColumns(
-  rows: ProducerFacingPayrollRow[]
-): PayrollAttachmentColumn[] {
-  return producerStatementColumnsForRows(rows).map((column) => ({
-    key: column.key,
-    label: column.label,
-    money: MONEY_KEYS.has(column.key),
-    widthChars:
-      column.key === "programName"
-        ? 28
-        : column.key === "completedDate"
-          ? 14
-          : column.key === "category"
-            ? 20
-            : column.key === "package"
-              ? 16
-              : column.key === "timeLimit"
-                ? 12
-                : MONEY_KEYS.has(column.key)
-                  ? 16
-                  : Math.max(14, Math.min(26, column.label.length + 3)),
-  }));
-}
 
 function formatAttachmentTotal(rows: ProducerFacingPayrollRow[]): string {
   const total = rows.reduce(
@@ -122,23 +76,13 @@ export function buildPayrollAttachmentPresentation(
 ): PayrollAttachmentPresentation {
   const producerName = options?.producerName?.trim() || "";
   const periodLabel = options?.periodLabel?.trim() || "";
-  const columns = payrollExcelColumns(rows);
-  const displayRows = rows.map((row) => {
-    const out: Record<string, string> = {};
-    for (const column of columns) {
-      out[column.key] = cellValue(row, column.key);
-    }
-    return out;
-  });
-
   return {
     title: "Sounds Like That",
     subtitle: ["Payroll Statement", producerName, periodLabel]
       .filter(Boolean)
       .join(" · "),
     metaLine: `${rows.length} line item${rows.length === 1 ? "" : "s"} · Total ${formatAttachmentTotal(rows)}`,
-    columns,
-    rows: displayRows,
+    sections: statementSections(rows),
     sourceRows: rows,
   };
 }
@@ -149,14 +93,25 @@ export function payrollAttachmentFilename(producerName: string): string {
 
 export function buildPayrollMailDraft(
   producer: Producer,
-  mixCount: number,
+  lineCount: number,
   periodLabel: string,
   categoryLabel?: string,
-  template: EmailTemplateCopy = DEFAULT_EMAIL_TEMPLATES.producer_payroll
+  template: EmailTemplateCopy = DEFAULT_EMAIL_TEMPLATES.producer_payroll,
+  /** How many of `lineCount` are voiceovers rather than mixes. */
+  voiceoverCount = 0
 ): PayrollMailDraft {
   const firstName = producer.name.split(" ")[0] || producer.name;
   const scope = categoryLabel ? ` for ${categoryLabel}` : "";
-  const mixLabel = `${mixCount} completed mix${mixCount === 1 ? "" : "es"}`;
+  const mixCount = lineCount - voiceoverCount;
+  const voLabel = `${voiceoverCount} voiceover${voiceoverCount === 1 ? "" : "s"}`;
+  const mixLabel = [
+    mixCount > 0 || voiceoverCount === 0
+      ? `${mixCount} completed mix${mixCount === 1 ? "" : "es"}`
+      : "",
+    voiceoverCount > 0 ? voLabel : "",
+  ]
+    .filter(Boolean)
+    .join(" and ");
   const vars = {
     firstName,
     producerName: producer.name,
@@ -203,13 +158,20 @@ function formatLinkExpiry(expiresAt?: string | null): string {
 }
 
 function rowsAsPlainText(rows: ProducerFacingPayrollRow[]): string {
-  const columns = producerStatementColumnsForRows(rows);
-  return rows
-    .map((row, index) => {
-      const fields = columns.map(
-        (column) => `${column.label}: ${cellValue(row, column.key)}`
-      );
-      return [`Mix ${index + 1}`, ...fields].join("\n");
+  const sections = statementSections(rows);
+  const titled = sections.some((section) => section.id === "voiceovers");
+  return sections
+    .map((section) => {
+      const noun = section.id === "voiceovers" ? "Voiceover" : "Mix";
+      const body = section.rows
+        .map((row, index) =>
+          [
+            `${noun} ${index + 1}`,
+            ...section.columns.map((c) => `${c.label}: ${row[c.key] ?? ""}`),
+          ].join("\n")
+        )
+        .join("\n\n");
+      return titled ? `${section.title}\n\n${body}` : body;
     })
     .join("\n\n");
 }
@@ -310,7 +272,20 @@ function renderPayrollRowsHtmlTable(rows: ProducerFacingPayrollRow[]): string {
 }
 
 function rowsHtmlTable(rows: ProducerFacingPayrollRow[]): string {
-  const columns = producerStatementColumnsForRows(rows);
+  const sections = statementSections(rows);
+  const titled = sections.some((section) => section.id === "voiceovers");
+  return sections
+    .map((section) => {
+      const heading = titled
+        ? `<p style="margin:0 0 8px;font-size:13px;font-weight:700;color:#0f1419;">${escapeHtml(section.title)}</p>`
+        : "";
+      return heading + sectionHtmlTable(section);
+    })
+    .join("");
+}
+
+function sectionHtmlTable(section: StatementSection): string {
+  const columns = section.columns;
   const headerCells = columns
     .map(
       (column) =>
@@ -319,15 +294,16 @@ function rowsHtmlTable(rows: ProducerFacingPayrollRow[]): string {
     .join("");
 
   const bodyRows =
-    rows.length === 0
+    section.rows.length === 0
       ? `<tr><td colspan="${Math.max(columns.length, 1)}" style="padding:16px 12px;border:1px solid rgba(15,30,45,0.08);font-size:13px;color:rgba(15,20,25,0.45);text-align:center;">No completed mixes in this pay period.</td></tr>`
-      : rows
+      : section.rows
           .map((row, index) => {
             const cells = columns
               .map((column) => {
-                const value = cellValue(row, column.key);
+                const value = row[column.key] ?? "";
                 const isProgram = column.key === "programName";
-                const isTotal = column.key === "totalPayout";
+                const isTotal =
+                  column.key === "totalPayout" || column.key === "amount";
                 const color = isProgram
                   ? "#0f1419"
                   : isTotal
@@ -342,7 +318,7 @@ function rowsHtmlTable(rows: ProducerFacingPayrollRow[]): string {
           .join("");
 
   return `<div style="margin:0 0 24px;overflow-x:auto;border-radius:12px;border:1px solid rgba(15,30,45,0.1);">
-    <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;min-width:960px;border-collapse:collapse;background:#ffffff;">
+    <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;min-width:${columns.length > 8 ? 960 : 640}px;border-collapse:collapse;background:#ffffff;">
       <thead><tr>${headerCells}</tr></thead>
       <tbody>${bodyRows}</tbody>
     </table>
@@ -400,15 +376,15 @@ export function generatePayrollExcelAttachment(
   rows: ProducerFacingPayrollRow[],
   options?: { producerName?: string; periodLabel?: string }
 ): Uint8Array {
-  const presentation = buildPayrollAttachmentPresentation(rows, options);
-  return buildXlsx({
-    sheetName: "Payroll",
-    title: presentation.title,
-    subtitle: presentation.subtitle,
-    metaLine: presentation.metaLine,
-    columns: presentation.columns,
-    rows: presentation.rows,
-  });
+  const { title, sections } = buildPayrollAttachmentPresentation(rows, options);
+  // No title banners: each sheet holds only its statement table.
+  return buildXlsxWorkbook(
+    sections.map((section) => ({
+      sheetName: section.title || title,
+      columns: section.columns,
+      rows: section.rows,
+    }))
+  );
 }
 
 export function stringToBase64(value: string): string {

@@ -43,6 +43,11 @@ type PayrollColumnsMenuProps = {
   prefs: PayrollColumnPrefs;
   onPrefsChange: (prefs: PayrollColumnPrefs) => void;
   grouped?: boolean;
+  /**
+   * Show another table's columns, hide/show only (no reorder). The caller
+   * persists the change in `onPrefsChange`.
+   */
+  fixedColumns?: readonly { key: string; label: string; locked?: boolean }[];
 };
 
 export function PayrollColumnsMenu({
@@ -50,6 +55,7 @@ export function PayrollColumnsMenu({
   prefs,
   onPrefsChange,
   grouped = false,
+  fixedColumns,
 }: PayrollColumnsMenuProps) {
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
@@ -62,18 +68,24 @@ export function PayrollColumnsMenu({
 
   const hiddenSet = useMemo(() => new Set(prefs.hidden), [prefs.hidden]);
   const hiddenCount = prefs.hidden.length;
-  const orderedMeta = useMemo(
+  const orderedMeta: readonly {
+    key: string;
+    label: string;
+    locked?: boolean;
+  }[] = useMemo(
     () =>
+      fixedColumns ??
       orderedPayrollColumnMeta(prefs.order).filter(
         (col) => col.key !== "markPaid" && col.key !== "deleteForever"
       ),
-    [prefs.order]
+    [fixedColumns, prefs.order]
   );
   const orderIsCustom = useMemo(() => {
+    if (fixedColumns) return false;
     const defaultOrder = DEFAULT_PAYROLL_COLUMN_PREFS.order;
     if (prefs.order.length !== defaultOrder.length) return true;
     return prefs.order.some((key, i) => key !== defaultOrder[i]);
-  }, [prefs.order]);
+  }, [fixedColumns, prefs.order]);
 
   useEffect(() => {
     setMounted(true);
@@ -112,7 +124,7 @@ export function PayrollColumnsMenu({
 
   function persist(next: PayrollColumnPrefs) {
     onPrefsChange(next);
-    writePayrollColumnPrefs(userId, next);
+    if (!fixedColumns) writePayrollColumnPrefs(userId, next);
   }
 
   function toggleKey(key: string, visible: boolean) {
@@ -205,6 +217,7 @@ export function PayrollColumnsMenu({
             <div className="max-h-[min(360px,60vh)] overflow-y-auto py-1">
               {orderedMeta.map((col) => {
                 const locked = Boolean(col.locked);
+                const draggable = !locked && !fixedColumns;
                 const checked = locked || !hiddenSet.has(col.key);
                 const isDragging = draggingKey === col.key;
                 const isDropTarget =
@@ -214,16 +227,18 @@ export function PayrollColumnsMenu({
                 return (
                   <div
                     key={col.key}
-                    draggable={!locked}
-                    onDragStart={() => onDragStart(col.key, locked)}
-                    onDragOver={(e) => onDragOver(e, col.key, locked)}
-                    onDrop={() => onDrop(col.key, locked)}
+                    draggable={draggable}
+                    onDragStart={() => onDragStart(col.key, !draggable)}
+                    onDragOver={(e) => onDragOver(e, col.key, !draggable)}
+                    onDrop={() => onDrop(col.key, !draggable)}
                     onDragEnd={onDragEnd}
                     className={clsx(
                       "flex h-8 items-center gap-1.5 px-2 text-[12px] transition",
                       locked
                         ? "text-brand-ink-tertiary"
-                        : "cursor-grab text-brand-ink-secondary active:cursor-grabbing",
+                        : draggable
+                          ? "cursor-grab text-brand-ink-secondary active:cursor-grabbing"
+                          : "text-brand-ink-secondary",
                       isDragging && "opacity-45",
                       isDropTarget && "bg-brand-blue-soft/55"
                     )}
@@ -231,9 +246,9 @@ export function PayrollColumnsMenu({
                     <span
                       className={clsx(
                         "inline-flex h-6 w-5 shrink-0 items-center justify-center",
-                        locked ? "opacity-0" : "text-brand-ink-tertiary"
+                        draggable ? "text-brand-ink-tertiary" : "opacity-0"
                       )}
-                      aria-hidden={locked}
+                      aria-hidden={!draggable}
                     >
                       <GripVertical className="h-3.5 w-3.5" strokeWidth={2} />
                     </span>
@@ -266,7 +281,9 @@ export function PayrollColumnsMenu({
               })}
             </div>
             <p className="border-t border-brand-line/60 px-3 pt-2 pb-1 text-[10px] leading-snug text-brand-ink-tertiary">
-              Drag to reorder.
+              {fixedColumns
+                ? "Files and emails always include every column."
+                : "Drag to reorder."}
             </p>
           </div>,
           document.body

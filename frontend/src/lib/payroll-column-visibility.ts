@@ -42,7 +42,7 @@ export const PAYROLL_COLUMN_VISIBILITY_META: {
   { key: "rowId", label: "ID", locked: true },
   { key: "createdAt", label: "Timestamp" },
   { key: "contact", label: "Contact" },
-  { key: "program", label: "Program" },
+  { key: "program", label: "Program Name" },
   { key: "package", label: "Package type" },
   { key: "editor", label: "Assigned producer" },
   { key: "invoice", label: "Invoice #" },

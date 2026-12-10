@@ -77,6 +77,9 @@ class PayrollAddon(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
+    # Voiceovers only: set by "Mark all as paid". Rush/misc follow their mix.
+    paid_at = Column(DateTime(timezone=True), nullable=True)
+
     producer = relationship("Producer", foreign_keys=[producer_id])
     original_producer = relationship(
         "Producer", foreign_keys=[original_producer_id]

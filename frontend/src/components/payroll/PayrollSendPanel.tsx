@@ -22,11 +22,6 @@ import {
 import { ApiClientError } from "@/lib/api/client";
 import { getGmailStatus, sendGmailEmail } from "@/lib/api/gmail";
 import {
-  assembleStatementFiles,
-  type AssembledStatementItem,
-} from "@/lib/api/statement-assemble";
-import {
-  isStatementStorageFallbackable,
   publishStatementFile,
   StatementStorageUnavailableError,
   statementStorageFailureMessage,
@@ -35,6 +30,7 @@ import {
 import { datedExcelFilename, triggerExcelDownload } from "@/lib/csv-download";
 import {
   getProducerFacingPayrollRows,
+  isVoiceoverStatementRow,
   producerFacingPayrollRowsToCsv,
   type ProducerFacingPayrollRow,
 } from "@/lib/export-csv";
@@ -81,6 +77,8 @@ type PayrollSendPanelProps = {
   producers: Producer[];
   payrollAddons?: PayrollAddon[];
   sortBy?: MTDSortBy;
+  /** Columns hidden on screen only. */
+  hiddenColumns?: readonly string[];
 };
 
 type SendFeedback = {
@@ -96,27 +94,18 @@ function statementExcelFilename(producerName: string): string {
   );
 }
 
-/** Always assemble via Storage so 2-week and 1-year share one safe path. */
-function periodBounds(period: SendPeriodSelection): {
-  start: string;
-  end: string;
-  ranges: Array<{ start: string; end: string }>;
-} | null {
-  const valid = period.ranges.filter((r) => r.start && r.end);
-  if (valid.length === 0) return null;
-  return {
-    start: valid[0].start,
-    end: valid[valid.length - 1].end,
-    ranges: valid.map((r) => ({ start: r.start, end: r.end })),
-  };
-}
-
 function resolveSendProducer(
   name: string,
   producers: Producer[]
 ): Producer | undefined {
-  // Statements may list full name or assignment initials (e.g. "DP").
-  return findProducerByAssignmentKey(name, producers);
+  // Exact name first: the key lookup also matches first names, which would
+  // mail "Griffin Poole"'s statement to a producer named "Griffin".
+  const wanted = name.trim().toUpperCase();
+  return (
+    producers.find((p) => p.name.trim().toUpperCase() === wanted) ??
+    // Statements may also list assignment initials (e.g. "DP").
+    findProducerByAssignmentKey(name, producers)
+  );
 }
 
 function producerHasSendEmail(producer: Producer | undefined): boolean {
@@ -163,6 +152,7 @@ export function PayrollSendPanel({
   producers,
   payrollAddons = [],
   sortBy = "newest",
+  hiddenColumns,
 }: PayrollSendPanelProps) {
   const { token, isViewOnly, user } = useAuth();
   const { emailTemplates } = useAppEmailTemplates();
@@ -366,7 +356,8 @@ export function PayrollSendPanel({
         mixCount,
         periodLabel,
         categoryLabel,
-        emailTemplates.producer_payroll
+        emailTemplates.producer_payroll,
+        rows.filter(isVoiceoverStatementRow).length
       );
 
       return [
@@ -410,7 +401,8 @@ export function PayrollSendPanel({
           rows.length,
           periodLabel,
           categoryLabel,
-          emailTemplates.producer_payroll
+          emailTemplates.producer_payroll,
+          rows.filter(isVoiceoverStatementRow).length
         ),
       };
     },
@@ -437,73 +429,38 @@ export function PayrollSendPanel({
       setFeedback(null);
       setDownloadProgress({ done: 0, total: targets.length });
       try {
-        const bounds = periodBounds(sendPeriod);
-        if (!bounds) {
-          throw new Error("Choose a pay period before downloading.");
+        // Built here from the same rows the table shows, so they always match.
+        await yieldToBrowser();
+        const buildExcel = (name: string) =>
+          generatePayrollExcelAttachment(getRowsForProducer(name), {
+            producerName: name,
+            periodLabel,
+          });
+        if (targets.length === 1) {
+          triggerStatementFileDownload(
+            await packStatementFile(
+              buildExcel(targets[0]),
+              statementExcelFilename(targets[0])
+            )
+          );
+          return true;
         }
-        // Server rebuilds only stale months (clipped to exact ranges), zips, returns link.
-        const assembled = await assembleStatementFiles(
-          {
-            producers: targets,
-            start: bounds.start,
-            end: bounds.end,
-            ranges: bounds.ranges,
-            bundle: targets.length > 1,
-          },
-          token
-        );
-        const url =
-          assembled.bundle?.download_url ||
-          assembled.items[0]?.download_url;
-        if (!url) {
-          throw new Error("Storage did not return a download link.");
+        const bundle = new StatementZipBundle();
+        for (let i = 0; i < targets.length; i += 1) {
+          await bundle.add(
+            statementExcelFilename(targets[i]),
+            buildExcel(targets[i])
+          );
+          setDownloadProgress({ done: i + 1, total: targets.length });
+          await yieldToBrowser();
         }
-        window.location.assign(url);
+        triggerStatementFileDownload({
+          bytes: bundle.build(),
+          filename: `Payroll_Statements_${periodFileSlug}.zip`,
+          contentType: ZIP_MIME,
+        });
         return true;
       } catch (err) {
-        // Storage missing/full: fall back to browser build from loaded rows.
-        if (isStatementStorageFallbackable(err) && targets.length > 0) {
-          try {
-            await yieldToBrowser();
-            const buildExcel = (name: string) =>
-              generatePayrollExcelAttachment(getRowsForProducer(name), {
-                producerName: name,
-                periodLabel,
-              });
-            if (targets.length === 1) {
-              triggerStatementFileDownload(
-                await packStatementFile(
-                  buildExcel(targets[0]),
-                  statementExcelFilename(targets[0])
-                )
-              );
-              return true;
-            }
-            const bundle = new StatementZipBundle();
-            for (let i = 0; i < targets.length; i += 1) {
-              await bundle.add(
-                statementExcelFilename(targets[i]),
-                buildExcel(targets[i])
-              );
-              setDownloadProgress({ done: i + 1, total: targets.length });
-              await yieldToBrowser();
-            }
-            triggerStatementFileDownload({
-              bytes: bundle.build(),
-              filename: `Payroll_Statements_${periodFileSlug}.zip`,
-              contentType: ZIP_MIME,
-            });
-            return true;
-          } catch (fallbackErr) {
-            setFeedback({
-              type: "error",
-              message: `Download failed: ${statementStorageFailureMessage(
-                fallbackErr instanceof Error ? fallbackErr : err
-              )}`,
-            });
-            return false;
-          }
-        }
         setFeedback({
           type: "error",
           message: `Download failed: ${statementStorageFailureMessage(err)}`,
@@ -514,7 +471,7 @@ export function PayrollSendPanel({
         setDownloadProgress(null);
       }
     },
-    [getRowsForProducer, periodLabel, periodFileSlug, sendPeriod, token]
+    [getRowsForProducer, periodLabel, periodFileSlug]
   );
 
   const handleDownload = useCallback(() => {
@@ -556,7 +513,10 @@ export function PayrollSendPanel({
   ]);
 
   const sendStatementToProducer = useCallback(
-    async (producerName: string): Promise<"link" | "attachment"> => {
+    async (producerName: string): Promise<{
+      mode: "link" | "attachment";
+      sentAt?: string;
+    }> => {
       const producer = resolveSendProducer(producerName, producers);
       if (!producer || !producerHasSendEmail(producer)) {
         throw new Error(
@@ -571,12 +531,18 @@ export function PayrollSendPanel({
         mixCount,
         periodLabel,
         categoryLabel,
-        emailTemplates.producer_payroll
+        emailTemplates.producer_payroll,
+        rows.filter(isVoiceoverStatementRow).length
       );
       const excelBytes = generatePayrollExcelAttachment(rows, {
         producerName,
         periodLabel,
       });
+
+      const statement = {
+        producer: producerName,
+        row_ids: rows.map((row) => row.recId),
+      };
 
       // Store the file first: the email only goes out once its link exists.
       let link: StatementFileLink | null = null;
@@ -603,17 +569,18 @@ export function PayrollSendPanel({
           filename: link.filename,
           expiresAt: link.expiresAt,
         };
-        await sendGmailEmail(
+        const sent = await sendGmailEmail(
           {
             to_email: draft.to,
             subject: draft.subject,
             body: renderPayrollMailPlainText(draft, rows, download),
             html_body: renderPayrollMailHtml(draft, rows, download),
             attachments: [],
+            statement,
           },
           token
         );
-        return "link";
+        return { mode: "link", sentAt: sent.sent_at };
       }
 
       // Server has no Storage keys yet: keep sends working with an attachment.
@@ -642,7 +609,7 @@ export function PayrollSendPanel({
         triggerExcelDownload(draft.attachmentFilename, excelBytes);
       }
 
-      await sendGmailEmail(
+      const sent = await sendGmailEmail(
         {
           to_email: draft.to,
           subject: draft.subject,
@@ -657,10 +624,11 @@ export function PayrollSendPanel({
                 },
               ]
             : [],
+          statement,
         },
         token
       );
-      return "attachment";
+      return { mode: "attachment", sentAt: sent.sent_at };
     },
     [
       producers,
@@ -671,70 +639,6 @@ export function PayrollSendPanel({
       categoryLabel,
       token,
       emailTemplates.producer_payroll,
-    ]
-  );
-
-  const sendAssembledLink = useCallback(
-    async (item: AssembledStatementItem) => {
-      const producer = resolveSendProducer(item.producer, producers);
-      if (!producer || !producerHasSendEmail(producer)) {
-        throw new Error(
-          `${item.producer} has no email on file. Add it on the Producers page.`
-        );
-      }
-      const draft = buildPayrollMailDraft(
-        producer,
-        item.mix_count,
-        periodLabel,
-        categoryLabel,
-        emailTemplates.producer_payroll
-      );
-      const teaserRows = (item.teaser_rows ?? []).map((row) => ({
-        completedDate: String(row.completedDate ?? ""),
-        programName: String(row.programName ?? ""),
-        category: String(row.category ?? ""),
-        subtype: "",
-        package: String(row.package ?? ""),
-        timeLimit: "",
-        voiceoverAddon: "",
-        rushFee: "",
-        danceExtraSongs: "",
-        danceExtraSongTime: "",
-        producerRate: "",
-        voiceoverPayout: "",
-        rushPayout: "",
-        miscellaneousAdjustment: "",
-        danceExtraSongsPayout: "",
-        danceExtraSongTimePayout: "",
-        totalPayout: String(row.totalPayout ?? ""),
-        producerName: item.producer,
-        voProducer: "",
-        originalProducer: "",
-        recId: String(row.recId ?? ""),
-        rawTotalPayout: Number(row.rawTotalPayout) || 0,
-      })) as ProducerFacingPayrollRow[];
-      const download = {
-        url: item.download_url,
-        filename: item.filename,
-        expiresAt: item.expires_at,
-      };
-      await sendGmailEmail(
-        {
-          to_email: draft.to,
-          subject: draft.subject,
-          body: renderPayrollMailPlainText(draft, teaserRows, download),
-          html_body: renderPayrollMailHtml(draft, teaserRows, download),
-          attachments: [],
-        },
-        token
-      );
-    },
-    [
-      producers,
-      periodLabel,
-      categoryLabel,
-      emailTemplates.producer_payroll,
-      token,
     ]
   );
 
@@ -752,93 +656,34 @@ export function PayrollSendPanel({
       let attachmentCount = 0;
 
       try {
-        const bounds = periodBounds(sendPeriod);
-        if (!bounds) {
-          throw new Error("Choose a pay period before sending.");
-        }
         setSendProgress({ done: 0, total: targets.length });
-        let assembled: Awaited<ReturnType<typeof assembleStatementFiles>> | null =
-          null;
-        try {
-          assembled = await assembleStatementFiles(
-            {
-              producers: targets,
-              start: bounds.start,
-              end: bounds.end,
-              ranges: bounds.ranges,
-              bundle: false,
-            },
-            token
-          );
-        } catch (err) {
-          if (!isStatementStorageFallbackable(err)) throw err;
-          // Storage missing/full: fall back to per-producer browser upload/attach path.
-        }
-
-        if (!assembled) {
-          for (let i = 0; i < targets.length; i += 1) {
-            const targetName = targets[i];
-            setSendProgress({ done: i, total: targets.length });
-            try {
-              const mode = await sendStatementToProducer(targetName);
-              if (mode === "attachment") attachmentCount += 1;
-              const rows = getRowsForProducer(targetName);
-              markStatementRowsSent(
-                user?.id,
-                targetName,
-                rows.map((row) => row.recId)
-              );
-              sentNames.push(targetName);
-            } catch (sendErr) {
-              const message =
-                sendErr instanceof ApiClientError
+        for (let i = 0; i < targets.length; i += 1) {
+          const targetName = targets[i];
+          setSendProgress({ done: i, total: targets.length });
+          try {
+            const { mode, sentAt } =
+              await sendStatementToProducer(targetName);
+            if (mode === "attachment") attachmentCount += 1;
+            const rows = getRowsForProducer(targetName);
+            markStatementRowsSent(
+              targetName,
+              rows.map((row) => row.recId),
+              sentAt
+            );
+            sentNames.push(targetName);
+          } catch (sendErr) {
+            const message =
+              sendErr instanceof ApiClientError
+                ? sendErr.message
+                : sendErr instanceof Error
                   ? sendErr.message
-                  : sendErr instanceof Error
-                    ? sendErr.message
-                    : "Email could not be sent.";
-              failed.push(`${targetName}: ${message}`);
-            }
-            if (i < targets.length - 1) {
-              await new Promise<void>((resolve) => {
-                window.setTimeout(resolve, 150);
-              });
-            }
+                  : "Email could not be sent.";
+            failed.push(`${targetName}: ${message}`);
           }
-        } else {
-          const byName = new Map(
-            assembled.items.map((item) => [item.producer.toUpperCase(), item])
-          );
-          for (let i = 0; i < targets.length; i += 1) {
-            const targetName = targets[i];
-            setSendProgress({ done: i, total: targets.length });
-            try {
-              const item = byName.get(targetName.toUpperCase());
-              if (!item?.download_url) {
-                throw new Error("Statement file was not ready. Nothing was sent.");
-              }
-              await sendAssembledLink(item);
-              markStatementRowsSent(
-                user?.id,
-                targetName,
-                (item.teaser_rows ?? [])
-                  .map((row) => String(row.recId ?? ""))
-                  .filter(Boolean)
-              );
-              sentNames.push(targetName);
-            } catch (err) {
-              const message =
-                err instanceof ApiClientError
-                  ? err.message
-                  : err instanceof Error
-                    ? err.message
-                    : "Email could not be sent.";
-              failed.push(`${targetName}: ${message}`);
-            }
-            if (i < targets.length - 1) {
-              await new Promise<void>((resolve) => {
-                window.setTimeout(resolve, 150);
-              });
-            }
+          if (i < targets.length - 1) {
+            await new Promise<void>((resolve) => {
+              window.setTimeout(resolve, 150);
+            });
           }
         }
       } catch (err) {
@@ -878,7 +723,6 @@ export function PayrollSendPanel({
       canSend,
       sendPeriod,
       token,
-      sendAssembledLink,
       sendStatementToProducer,
       getRowsForProducer,
       user?.id,
@@ -1124,6 +968,7 @@ export function PayrollSendPanel({
               producers={producers}
               payrollAddons={payrollAddons}
               sortBy={sortBy}
+              hiddenColumns={hiddenColumns}
               deferRows={!buildEagerly}
               onSendToProducer={(name) => openSendModalFor([name])}
               canSendToProducer={canSend}
