@@ -51,7 +51,6 @@ import { markStatementRowsSent } from "@/lib/payroll-statement-sent";
 import {
   pickStatementMailAttachment,
   shouldBuildStatementRowsEagerly,
-  shouldConfirmBulkStatementSend,
 } from "@/lib/statement-scale";
 import {
   packStatementFile,
@@ -803,15 +802,6 @@ export function PayrollSendPanel({
   );
 
   const openSendModal = useCallback(() => {
-    if (
-      typeof window !== "undefined" &&
-      shouldConfirmBulkStatementSend(targetProducerNames.length)
-    ) {
-      const ok = window.confirm(
-        `Send ${targetProducerNames.length} statements? Each producer gets an email with a 5-row preview and a link to download their full statement. Emails go one at a time.`
-      );
-      if (!ok) return;
-    }
     openSendModalFor(targetProducerNames);
   }, [openSendModalFor, targetProducerNames]);
 

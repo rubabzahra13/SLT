@@ -43,7 +43,6 @@ import {
 import {
   pickStatementMailAttachment,
   shouldBuildStatementRowsEagerly,
-  shouldConfirmBulkStatementSend,
 } from "@/lib/statement-scale";
 import type { MTDRecord, Order, Producer } from "@/types";
 import { formatCompactDateRange } from "@/lib/dates";
@@ -667,15 +666,6 @@ export function ScheduleSendPanel({
   );
 
   const openSendModal = useCallback(() => {
-    if (
-      typeof window !== "undefined" &&
-      shouldConfirmBulkStatementSend(targetProducerNames.length)
-    ) {
-      const ok = window.confirm(
-        `Send ${targetProducerNames.length} schedules? Emails go one at a time. Oversized Excel attachments fall back to CSV or a local download.`
-      );
-      if (!ok) return;
-    }
     openSendModalFor(targetProducerNames);
   }, [openSendModalFor, targetProducerNames]);
 
