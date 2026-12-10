@@ -1,8 +1,9 @@
 "use client";
 
-import { Fragment, useMemo } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import clsx from "clsx";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { HoverTip } from "@/components/ui/HoverTip";
 import {
@@ -18,6 +19,9 @@ import {
   type ScheduleViewRange,
   type TeamScheduleRow,
 } from "@/lib/schedule-view";
+
+/** Producer rows per matrix page — keeps tall schedules usable. */
+const PRODUCERS_PAGE_SIZE = 22;
 
 type TeamScheduleMatrixProps = {
   rows: TeamScheduleRow[];
@@ -457,7 +461,35 @@ export function TeamScheduleMatrix({
     }));
   }, [columns, rows]);
 
-  const producerCount = rows.length;
+  const producersKey = useMemo(
+    () => rows.map((row) => row.producer.id).join("|"),
+    [rows]
+  );
+  const [producersPage, setProducersPage] = useState(0);
+  const producersTotalPages = Math.max(
+    1,
+    Math.ceil(producerRows.length / PRODUCERS_PAGE_SIZE)
+  );
+  const safeProducersPage = Math.min(producersPage, producersTotalPages - 1);
+  const pagedProducerRows = useMemo(() => {
+    const start = safeProducersPage * PRODUCERS_PAGE_SIZE;
+    return producerRows.slice(start, start + PRODUCERS_PAGE_SIZE);
+  }, [producerRows, safeProducersPage]);
+  const producersRangeStart =
+    producerRows.length === 0
+      ? 0
+      : safeProducersPage * PRODUCERS_PAGE_SIZE + 1;
+  const producersRangeEnd = Math.min(
+    producerRows.length,
+    (safeProducersPage + 1) * PRODUCERS_PAGE_SIZE
+  );
+  const showProducersPager = producerRows.length > PRODUCERS_PAGE_SIZE;
+
+  useEffect(() => {
+    setProducersPage(0);
+  }, [producersKey, range, statusFilter]);
+
+  const producerCount = pagedProducerRows.length;
 
   const dayCount = Math.max(columns.length, 1);
   const producerLabelCol = LAYOUT.dateCol;
@@ -615,8 +647,8 @@ export function TeamScheduleMatrix({
         </>
       ) : null}
 
-      {producerRows.map(({ row, availableCount, bookingCount, offCount, nonworkCount, entries }, rowIndex) => {
-        const isLastRow = rowIndex === producerRows.length - 1;
+      {pagedProducerRows.map(({ row, availableCount, bookingCount, offCount, nonworkCount, entries }, rowIndex) => {
+        const isLastRow = rowIndex === pagedProducerRows.length - 1;
 
         return (
           <Fragment key={row.producer.id}>
@@ -735,6 +767,41 @@ export function TeamScheduleMatrix({
         className
       )}
     >
+      {showProducersPager ? (
+        <div className="flex items-center justify-between gap-3 border-b border-brand-line/70 bg-brand-surface/50 px-4 py-3">
+          <p className="text-[12px] font-medium text-brand-ink-tertiary">
+            Producers {producersRangeStart}–{producersRangeEnd} of{" "}
+            {producerRows.length}
+          </p>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safeProducersPage === 0}
+              onClick={() => setProducersPage((p) => Math.max(0, p - 1))}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+              aria-label="Previous producers page"
+            >
+              <ChevronLeft className="h-4 w-4" strokeWidth={2} />
+            </button>
+            <span className="min-w-[4.5rem] text-center text-[12px] font-semibold tabular-nums text-brand-ink-secondary">
+              {safeProducersPage + 1} / {producersTotalPages}
+            </span>
+            <button
+              type="button"
+              disabled={safeProducersPage >= producersTotalPages - 1}
+              onClick={() =>
+                setProducersPage((p) =>
+                  Math.min(producersTotalPages - 1, p + 1)
+                )
+              }
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+              aria-label="Next producers page"
+            >
+              <ChevronRight className="h-4 w-4" strokeWidth={2} />
+            </button>
+          </div>
+        </div>
+      ) : null}
       <div className="relative w-full overflow-x-auto">
         {hasProducers ? (
           grid

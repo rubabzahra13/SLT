@@ -128,6 +128,8 @@ function StatementSendStatusChip({
 
 /** Same page size as Payroll producer tables — keeps DOM/CPU light on large statements. */
 const STATEMENT_PREVIEW_PAGE_SIZE = 10;
+/** Producer cards in Send “all together” list — keeps the page light at scale. */
+const PRODUCERS_LIST_PAGE_SIZE = 10;
 const NO_HIDDEN_COLUMNS: readonly string[] = [];
 
 function StatementPreviewTable({
@@ -520,16 +522,47 @@ export function ProducerStatementPreview({
 
   const producerNamesKey = activeProducersInPeriod.join("|");
 
+  const [producersPage, setProducersPage] = useState(0);
+  const producersTotalPages = Math.max(
+    1,
+    Math.ceil(activeProducerSummaries.length / PRODUCERS_LIST_PAGE_SIZE)
+  );
+  const safeProducersPage = Math.min(producersPage, producersTotalPages - 1);
+  const pagedProducerSummaries = useMemo(() => {
+    const start = safeProducersPage * PRODUCERS_LIST_PAGE_SIZE;
+    return activeProducerSummaries.slice(
+      start,
+      start + PRODUCERS_LIST_PAGE_SIZE
+    );
+  }, [activeProducerSummaries, safeProducersPage]);
+  const pagedProducerNames = useMemo(
+    () => pagedProducerSummaries.map((entry) => entry.name),
+    [pagedProducerSummaries]
+  );
+  const pagedProducerNamesKey = pagedProducerNames.join("|");
+  const producersRangeStart =
+    activeProducerSummaries.length === 0
+      ? 0
+      : safeProducersPage * PRODUCERS_LIST_PAGE_SIZE + 1;
+  const producersRangeEnd = Math.min(
+    activeProducerSummaries.length,
+    (safeProducersPage + 1) * PRODUCERS_LIST_PAGE_SIZE
+  );
+  const showProducersPager =
+    activeProducerSummaries.length > PRODUCERS_LIST_PAGE_SIZE;
+
+  useEffect(() => {
+    setProducersPage(0);
+  }, [producerNamesKey]);
+
   useEffect(() => {
     if (!embedded || sendLayout !== "together") return;
-    // Reset collapse only when the producer set changes — not when rows load
-    // (loading updates summaries and would otherwise re-collapse Expand all).
-    // First producer starts expanded so results are visible immediately.
-    const names = producerNamesKey
-      ? producerNamesKey.split("|").filter(Boolean)
+    // First producer on the current page starts expanded.
+    const names = pagedProducerNamesKey
+      ? pagedProducerNamesKey.split("|").filter(Boolean)
       : [];
     setCollapsedProducers(new Set(names.slice(1)));
-  }, [embedded, sendLayout, producerNamesKey]);
+  }, [embedded, sendLayout, pagedProducerNamesKey]);
 
   const isProducerCollapsed = useCallback(
     (name: string) =>
@@ -612,29 +645,26 @@ export function ProducerStatementPreview({
     if (willExpand) ensureRowsLoaded(name);
   };
 
-  const allProducersExpanded =
-    activeProducersInPeriod.length > 0 &&
-    activeProducersInPeriod.every((name) => !isProducerCollapsed(name));
+  const anyProducerExpanded =
+    pagedProducerNames.length > 0 &&
+    pagedProducerNames.some((name) => !isProducerCollapsed(name));
 
   const expandAllProducers = useCallback(() => {
-    const names = activeProducersInPeriod;
     setCollapsedProducers(new Set());
-    loadRowsForNames(names, { replace: true });
-  }, [activeProducersInPeriod, loadRowsForNames]);
+    loadRowsForNames(pagedProducerNames, { replace: true });
+  }, [pagedProducerNames, loadRowsForNames]);
 
   const collapseAllProducers = useCallback(() => {
-    setCollapsedProducers(new Set(activeProducersInPeriod));
-  }, [activeProducersInPeriod]);
+    setCollapsedProducers(new Set(pagedProducerNames));
+  }, [pagedProducerNames]);
 
-  // Show Expand all unless every card is open (first-expanded default still
-  // reads Expand all, and Expand all opens every producer including the first).
   const toggleAllProducersCollapsed = useCallback(() => {
-    if (allProducersExpanded) {
+    if (anyProducerExpanded) {
       collapseAllProducers();
     } else {
       expandAllProducers();
     }
-  }, [allProducersExpanded, expandAllProducers, collapseAllProducers]);
+  }, [anyProducerExpanded, expandAllProducers, collapseAllProducers]);
 
   const currentProducerToView = useMemo(() => {
     if (selectedProducer !== "all") {
@@ -921,18 +951,60 @@ export function ProducerStatementPreview({
       <div className="min-h-0 space-y-4">
         {embedded && sendLayout === "together" ? (
           <>
-            {activeProducerSummaries.length > 1 ? (
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  onClick={toggleAllProducersCollapsed}
-                  className="inline-flex h-8 items-center rounded-xl border border-brand-line/60 bg-white px-3 text-[12px] font-semibold text-brand-ink-secondary shadow-sm transition hover:border-brand-line hover:bg-brand-bg hover:text-brand-ink"
-                >
-                  {allProducersExpanded ? "Collapse all" : "Expand all"}
-                </button>
+            {showProducersPager || pagedProducerSummaries.length > 1 ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-brand-line/70 bg-brand-surface/50 px-4 py-3">
+                <p className="text-[12px] font-medium text-brand-ink-tertiary">
+                  {showProducersPager
+                    ? `Producers ${producersRangeStart}–${producersRangeEnd} of ${activeProducerSummaries.length}`
+                    : `${activeProducerSummaries.length} producer${
+                        activeProducerSummaries.length === 1 ? "" : "s"
+                      }`}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  {pagedProducerSummaries.length > 1 ? (
+                    <button
+                      type="button"
+                      onClick={toggleAllProducersCollapsed}
+                      className="inline-flex h-8 items-center rounded-xl border border-brand-line/60 bg-white px-3 text-[12px] font-semibold text-brand-ink-secondary shadow-sm transition hover:border-brand-line hover:bg-brand-bg hover:text-brand-ink"
+                    >
+                      {anyProducerExpanded ? "Collapse all" : "Expand all"}
+                    </button>
+                  ) : null}
+                  {showProducersPager ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={safeProducersPage === 0}
+                        onClick={() =>
+                          setProducersPage((p) => Math.max(0, p - 1))
+                        }
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+                        aria-label="Previous producers page"
+                      >
+                        <ChevronLeft className="h-4 w-4" strokeWidth={2} />
+                      </button>
+                      <span className="min-w-[4.5rem] text-center text-[12px] font-semibold tabular-nums text-brand-ink-secondary">
+                        {safeProducersPage + 1} / {producersTotalPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={safeProducersPage >= producersTotalPages - 1}
+                        onClick={() =>
+                          setProducersPage((p) =>
+                            Math.min(producersTotalPages - 1, p + 1)
+                          )
+                        }
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+                        aria-label="Next producers page"
+                      >
+                        <ChevronRight className="h-4 w-4" strokeWidth={2} />
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
               </div>
             ) : null}
-            {activeProducerSummaries.map(
+            {pagedProducerSummaries.map(
             (
               {
                 name,
@@ -945,6 +1017,8 @@ export function ProducerStatementPreview({
               index
             ) => {
             const isCollapsed = isProducerCollapsed(name);
+            const displayIndex =
+              safeProducersPage * PRODUCERS_LIST_PAGE_SIZE + index + 1;
             void sentEpoch;
             const sendChipStatus = producerStatementSendChipStatus(
               user?.id,
@@ -977,7 +1051,7 @@ export function ProducerStatementPreview({
                       )}
                       aria-hidden
                     >
-                      {String(index + 1).padStart(2, "0")}
+                      {String(displayIndex).padStart(2, "0")}
                     </span>
                     <Avatar producer={producerObj} name={name} size="md" />
                     <div className="min-w-0">

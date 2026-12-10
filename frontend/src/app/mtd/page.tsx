@@ -2,7 +2,7 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Lock, Pencil } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Lock, Pencil } from "lucide-react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { ReturnNavBanner } from "@/components/layout/ReturnNavBanner";
 import { Avatar } from "@/components/ui/Avatar";
@@ -228,6 +228,9 @@ function readStoredMtdFilters(): {
   };
 }
 
+/** Producer cards per MTD page — matches Send / table page size. */
+const PRODUCERS_LIST_PAGE_SIZE = 10;
+
 const actionButtonClass = (filled: boolean) =>
   clsx(
     "mt-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition shadow-sm",
@@ -355,6 +358,7 @@ function MTDPageContent() {
   const [collapsedProducerGroups, setCollapsedProducerGroups] = useState(
     () => new Set<string>()
   );
+  const [producersPage, setProducersPage] = useState(0);
   const [csvExportOpen, setCsvExportOpen] = useState(false);
   const [csvExportBusy, setCsvExportBusy] = useState(false);
 
@@ -1103,6 +1107,46 @@ function MTDPageContent() {
     return [...assigned, ...unassigned];
   }, [displayedRecords, producers, tableFilters.sortBy]);
 
+  const producerGroupsKey = mtdProducerGroups.map((g) => g.key).join("|");
+  const producersTotalPages = Math.max(
+    1,
+    Math.ceil(mtdProducerGroups.length / PRODUCERS_LIST_PAGE_SIZE)
+  );
+  const safeProducersPage = Math.min(producersPage, producersTotalPages - 1);
+  const pagedMtdProducerGroups = useMemo(() => {
+    const start = safeProducersPage * PRODUCERS_LIST_PAGE_SIZE;
+    return mtdProducerGroups.slice(start, start + PRODUCERS_LIST_PAGE_SIZE);
+  }, [mtdProducerGroups, safeProducersPage]);
+  const producersRangeStart =
+    mtdProducerGroups.length === 0
+      ? 0
+      : safeProducersPage * PRODUCERS_LIST_PAGE_SIZE + 1;
+  const producersRangeEnd = Math.min(
+    mtdProducerGroups.length,
+    (safeProducersPage + 1) * PRODUCERS_LIST_PAGE_SIZE
+  );
+  const showProducersPager =
+    mtdProducerGroups.length > PRODUCERS_LIST_PAGE_SIZE ||
+    Boolean(mtdNextPageToken);
+
+  const pagedProducerKeys = useMemo(
+    () => pagedMtdProducerGroups.map((group) => group.key),
+    [pagedMtdProducerGroups]
+  );
+  const pagedProducerKeysKey = pagedProducerKeys.join("|");
+
+  useEffect(() => {
+    setProducersPage(0);
+  }, [producerGroupsKey, boardProducerFilter, searchQuery]);
+
+  // First producer on the page open; rest collapsed.
+  useEffect(() => {
+    const keys = pagedProducerKeysKey
+      ? pagedProducerKeysKey.split("|").filter(Boolean)
+      : [];
+    setCollapsedProducerGroups(new Set(keys.slice(1)));
+  }, [pagedProducerKeysKey]);
+
   const toggleProducerGroupCollapsed = useCallback((key: string) => {
     setCollapsedProducerGroups((prev) => {
       const next = new Set(prev);
@@ -1112,21 +1156,38 @@ function MTDPageContent() {
     });
   }, []);
 
-  const allProducerGroupsCollapsed =
-    mtdProducerGroups.length > 0 &&
-    mtdProducerGroups.every((group) =>
-      collapsedProducerGroups.has(group.key)
-    );
+  const anyProducerGroupExpanded =
+    pagedProducerKeys.length > 0 &&
+    pagedProducerKeys.some((key) => !collapsedProducerGroups.has(key));
 
   const toggleAllProducerGroupsCollapsed = useCallback(() => {
     setCollapsedProducerGroups((prev) => {
-      const allCollapsed =
-        mtdProducerGroups.length > 0 &&
-        mtdProducerGroups.every((group) => prev.has(group.key));
-      if (allCollapsed) return new Set<string>();
-      return new Set(mtdProducerGroups.map((group) => group.key));
+      if (anyProducerGroupExpanded) {
+        return new Set([...prev, ...pagedProducerKeys]);
+      }
+      const next = new Set(prev);
+      for (const key of pagedProducerKeys) next.delete(key);
+      return next;
     });
-  }, [mtdProducerGroups]);
+  }, [anyProducerGroupExpanded, pagedProducerKeys]);
+
+  const goToPrevProducersPage = useCallback(() => {
+    setProducersPage((p) => Math.max(0, p - 1));
+  }, []);
+
+  const goToNextProducersPage = useCallback(() => {
+    if (safeProducersPage < producersTotalPages - 1) {
+      setProducersPage((p) => Math.min(producersTotalPages - 1, p + 1));
+      return;
+    }
+    // Last loaded page: fetch the next board chunk instead of a separate "Load more".
+    if (mtdNextPageToken) void loadMoreMtd();
+  }, [
+    safeProducersPage,
+    producersTotalPages,
+    mtdNextPageToken,
+    loadMoreMtd,
+  ]);
 
   const csvExportFilters = useMemo(() => {
     const lines: { label: string; value: string }[] = [];
@@ -2153,25 +2214,72 @@ function MTDPageContent() {
                 onPrefsChange={setColumnPrefs}
               />
             }
-            toolbarActions={
-              mtdProducerGroups.length > 1 ? (
-                <button
-                  type="button"
-                  onClick={toggleAllProducerGroupsCollapsed}
-                  className="inline-flex h-8 items-center rounded-xl border border-brand-line/60 bg-white px-3 text-[12px] font-semibold text-brand-ink-secondary shadow-sm transition hover:border-brand-line hover:bg-brand-bg hover:text-brand-ink"
-                >
-                  {allProducerGroupsCollapsed
-                    ? "Expand all producers"
-                    : "Collapse all producers"}
-                </button>
-              ) : null
-            }
           />
         }
       />
 
       <div className="min-h-0 flex-1 overflow-auto px-2 pb-6 pt-5 lg:px-3">
         <div className="min-h-0 space-y-4">
+          {mtdProducerGroups.length > 0 &&
+          (showProducersPager || pagedMtdProducerGroups.length > 1) ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-brand-line/70 bg-brand-surface/50 px-4 py-3">
+              <p className="text-[12px] font-medium text-brand-ink-tertiary">
+                {showProducersPager
+                  ? mtdNextPageToken
+                    ? `Producers ${producersRangeStart}–${producersRangeEnd}`
+                    : `Producers ${producersRangeStart}–${producersRangeEnd} of ${mtdProducerGroups.length}`
+                  : `${mtdProducerGroups.length} producer${
+                      mtdProducerGroups.length === 1 ? "" : "s"
+                    }`}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {pagedMtdProducerGroups.length > 1 ? (
+                  <button
+                    type="button"
+                    onClick={toggleAllProducerGroupsCollapsed}
+                    className="inline-flex h-8 items-center rounded-xl border border-brand-line/60 bg-white px-3 text-[12px] font-semibold text-brand-ink-secondary shadow-sm transition hover:border-brand-line hover:bg-brand-bg hover:text-brand-ink"
+                  >
+                    {anyProducerGroupExpanded
+                      ? "Collapse all"
+                      : "Expand all"}
+                  </button>
+                ) : null}
+                {showProducersPager ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={safeProducersPage === 0 || mtdBoardLoadingMore}
+                      onClick={goToPrevProducersPage}
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+                      aria-label="Previous producers page"
+                    >
+                      <ChevronLeft className="h-4 w-4" strokeWidth={2} />
+                    </button>
+                    <span className="min-w-[4.5rem] text-center text-[12px] font-semibold tabular-nums text-brand-ink-secondary">
+                      {mtdBoardLoadingMore
+                        ? "…"
+                        : mtdNextPageToken
+                          ? `Page ${safeProducersPage + 1}`
+                          : `${safeProducersPage + 1} / ${producersTotalPages}`}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={
+                        mtdBoardLoadingMore ||
+                        (safeProducersPage >= producersTotalPages - 1 &&
+                          !mtdNextPageToken)
+                      }
+                      onClick={goToNextProducersPage}
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+                      aria-label="Next producers page"
+                    >
+                      <ChevronRight className="h-4 w-4" strokeWidth={2} />
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
           {mtdBoardLoading && displayedRecords.length === 0 ? (
             <div className="dashboard-panel dashboard-panel-framed overflow-hidden">
               <DataTable
@@ -2198,14 +2306,16 @@ function MTDPageContent() {
               />
             </div>
           ) : (
-            mtdProducerGroups.map((group, index) => {
+            pagedMtdProducerGroups.map((group, index) => {
               const mixLabel = `${group.rows.length} mix${
                 group.rows.length === 1 ? "" : "es"
               }`;
+              const displayIndex =
+                safeProducersPage * PRODUCERS_LIST_PAGE_SIZE + index;
               return (
                 <ProducerGroupSection
                   key={group.key}
-                  index={index}
+                  index={displayIndex}
                   name={group.name}
                   producer={group.producer}
                   initials={
@@ -2236,18 +2346,6 @@ function MTDPageContent() {
               );
             })
           )}
-          {Boolean(mtdNextPageToken) ? (
-            <div className="flex justify-center pt-1">
-              <button
-                type="button"
-                onClick={() => void loadMoreMtd()}
-                disabled={mtdBoardLoadingMore}
-                className="inline-flex h-9 items-center rounded-xl border border-brand-line/60 bg-white px-4 text-[12px] font-semibold text-brand-ink shadow-sm transition hover:border-brand-line hover:bg-brand-bg disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {mtdBoardLoadingMore ? "Loading…" : "Load more"}
-              </button>
-            </div>
-          ) : null}
         </div>
       </div>
 

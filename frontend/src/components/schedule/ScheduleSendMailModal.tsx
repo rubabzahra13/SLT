@@ -73,11 +73,15 @@ type ScheduleSendMailModalProps = {
   ) => ProducerFacingScheduleRow[];
   /**
    * Fill real rows + mix-count email copy for the active editor (bulk lean
-   * stubs otherwise say “0 ongoing mixes”).
+   * stubs otherwise say “0 ongoing mixes”). May await a producer load.
    */
   hydratePreviewItem?: (
     item: ScheduleSendPreviewItem
-  ) => ScheduleSendPreviewItem;
+  ) => ScheduleSendPreviewItem | Promise<ScheduleSendPreviewItem>;
+  /** Prefer this for VIEW attachment so late loads still fill the sheet. */
+  fetchAttachmentRows?: (
+    producerName: string
+  ) => Promise<ProducerFacingScheduleRow[]>;
   sendError?: string | null;
   sent?: boolean;
   sentSummary?: string | null;
@@ -386,6 +390,7 @@ export function ScheduleSendMailModal({
   onSend,
   resolveAttachmentRows,
   hydratePreviewItem,
+  fetchAttachmentRows,
   sendError,
   sent = false,
   sentSummary,
@@ -395,23 +400,26 @@ export function ScheduleSendMailModal({
   const [hydratedByName, setHydratedByName] = useState(
     () => new Map<string, ScheduleSendPreviewItem>()
   );
+  const [hydratingName, setHydratingName] = useState<string | null>(null);
   const [attachmentView, setAttachmentView] = useState<{
     filename: string;
     producerName: string;
     rows: ProducerFacingScheduleRow[];
   } | null>(null);
+  const [attachmentLoading, setAttachmentLoading] = useState(false);
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
+  // Reset only when the modal opens — not on every items refresh after a load.
   useEffect(() => {
-    if (open) {
-      setActiveIndex(0);
-      setAttachmentView(null);
-      setHydratedByName(new Map());
-    }
-  }, [open, items]);
+    if (!open) return;
+    setActiveIndex(0);
+    setAttachmentView(null);
+    setHydratedByName(new Map());
+    setHydratingName(null);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -426,24 +434,68 @@ export function ScheduleSendMailModal({
 
   useEffect(() => {
     if (!open || !stubActiveItem || !hydratePreviewItem) return;
-    if (stubActiveItem.rows.length > 0 && stubActiveItem.mixCount > 0) return;
     const name = stubActiveItem.producerName;
-    setHydratedByName((prev) => {
-      if (prev.has(name)) return prev;
-      const next = hydratePreviewItem(stubActiveItem);
-      const map = new Map(prev);
-      map.set(name, next);
-      return map;
+    // Live items with rows win immediately (producer finished loading).
+    if (stubActiveItem.rows.length > 0) {
+      setHydratedByName((prev) => {
+        const cur = prev.get(name);
+        if (cur && cur.rows.length >= stubActiveItem.rows.length) return prev;
+        const map = new Map(prev);
+        map.set(name, stubActiveItem);
+        return map;
+      });
+      return;
+    }
+    let cancelled = false;
+    setHydratingName(name);
+    void Promise.resolve(hydratePreviewItem(stubActiveItem)).then((next) => {
+      if (cancelled) return;
+      setHydratedByName((prev) => {
+        const cur = prev.get(name);
+        // Never replace a filled preview with a late empty one.
+        if (cur && cur.rows.length > 0 && next.rows.length === 0) return prev;
+        const map = new Map(prev);
+        map.set(name, next);
+        return map;
+      });
+      setHydratingName((cur) => (cur === name ? null : cur));
     });
+    return () => {
+      cancelled = true;
+    };
   }, [open, stubActiveItem, hydratePreviewItem]);
 
-  const activeItem = stubActiveItem
-    ? hydratedByName.get(stubActiveItem.producerName) ?? stubActiveItem
-    : undefined;
+  const activeItem = useMemo(() => {
+    if (!stubActiveItem) return undefined;
+    const hydrated = hydratedByName.get(stubActiveItem.producerName);
+    // Prefer live stub rows once they arrive (load finished after open).
+    if (stubActiveItem.rows.length > 0) return stubActiveItem;
+    if (hydrated && hydrated.rows.length > 0) return hydrated;
+    return hydrated ?? stubActiveItem;
+  }, [stubActiveItem, hydratedByName]);
+
+  // If VIEW was opened before rows landed, refresh the sheet in place.
+  useEffect(() => {
+    if (!attachmentView || !activeItem) return;
+    if (attachmentView.producerName !== activeItem.producerName) return;
+    if (activeItem.rows.length === 0) return;
+    if (attachmentView.rows.length >= activeItem.rows.length) return;
+    setAttachmentView((prev) =>
+      prev
+        ? {
+            ...prev,
+            rows: activeItem.rows,
+          }
+        : null
+    );
+  }, [activeItem, attachmentView]);
+
   const multiple = items.length > 1;
 
-  const itemForTab = (item: ScheduleSendPreviewItem) =>
-    hydratedByName.get(item.producerName) ?? item;
+  const itemForTab = (item: ScheduleSendPreviewItem) => {
+    if (item.rows.length > 0) return item;
+    return hydratedByName.get(item.producerName) ?? item;
+  };
 
   const sendLabel = useMemo(() => {
     if (isSending) return "Sending…";
@@ -560,17 +612,40 @@ export function ScheduleSendMailModal({
                   draft={activeItem.draft}
                   rows={activeItem.rows}
                   onViewAttachment={() => {
-                    const rows =
-                      activeItem.rows.length > 0
-                        ? activeItem.rows
-                        : resolveAttachmentRows?.(activeItem) ?? [];
-                    setAttachmentView({
-                      filename: activeItem.draft.attachmentFilename,
-                      producerName: activeItem.producerName,
-                      rows,
-                    });
+                    void (async () => {
+                      setAttachmentLoading(true);
+                      try {
+                        let rows =
+                          activeItem.rows.length > 0
+                            ? activeItem.rows
+                            : resolveAttachmentRows?.(activeItem) ?? [];
+                        if (rows.length === 0 && fetchAttachmentRows) {
+                          rows = await fetchAttachmentRows(
+                            activeItem.producerName
+                          );
+                        }
+                        setAttachmentView({
+                          filename: activeItem.draft.attachmentFilename,
+                          producerName: activeItem.producerName,
+                          rows,
+                        });
+                      } finally {
+                        setAttachmentLoading(false);
+                      }
+                    })();
                   }}
                 />
+              ) : null}
+              {hydratingName === activeItem?.producerName &&
+              (activeItem?.rows.length ?? 0) === 0 ? (
+                <p className="mt-3 text-center text-[12px] text-brand-ink-tertiary">
+                  Loading schedule…
+                </p>
+              ) : null}
+              {attachmentLoading ? (
+                <p className="mt-2 text-center text-[12px] text-brand-ink-tertiary">
+                  Preparing attachment…
+                </p>
               ) : null}
             </>
           )}

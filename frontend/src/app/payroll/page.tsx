@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Archive, Check, Send, Trash2 } from "lucide-react";
+import { Archive, Check, ChevronLeft, ChevronRight, Send, Trash2 } from "lucide-react";
 import { PayrollRushFeeControls } from "@/components/payroll/PayrollRushFeeControls";
 import { DeleteForeverConfirmModal } from "@/components/payroll/DeleteForeverConfirmModal";
 import { MarkPaidConfirmModal } from "@/components/payroll/MarkPaidConfirmModal";
@@ -161,6 +161,8 @@ type RushFeeOverlay = {
 };
 
 const DEFAULT_FORM: OrderFormType = "school-all-star-cheer";
+/** Producer cards per Payroll page — matches MTD / table page size. */
+const PRODUCERS_LIST_PAGE_SIZE = 10;
 type PayrollPageTab = "view" | "archive" | "voiceovers" | "send";
 const DEFAULT_CHEER_SUBTYPE: CheerFormSubtypeFilter = "all-star-cheer";
 const DEFAULT_DANCE_SUBTYPE: DanceFormSubtypeFilter = "pom";
@@ -333,6 +335,7 @@ export default function PayrollPage() {
   const [collapsedProducerGroups, setCollapsedProducerGroups] = useState(
     () => new Set<string>()
   );
+  const [producersPage, setProducersPage] = useState(0);
 
   const [formState, setFormState] = useState<OrderFormType>(() =>
     typeof window !== "undefined"
@@ -1183,6 +1186,50 @@ export default function PayrollPage() {
     tableFilters.sortBy,
   ]);
 
+  const producerGroupsKey = payrollProducerGroups.map((g) => g.key).join("|");
+  const producersTotalPages = Math.max(
+    1,
+    Math.ceil(payrollProducerGroups.length / PRODUCERS_LIST_PAGE_SIZE)
+  );
+  const safeProducersPage = Math.min(producersPage, producersTotalPages - 1);
+  const pagedPayrollProducerGroups = useMemo(() => {
+    const start = safeProducersPage * PRODUCERS_LIST_PAGE_SIZE;
+    return payrollProducerGroups.slice(
+      start,
+      start + PRODUCERS_LIST_PAGE_SIZE
+    );
+  }, [payrollProducerGroups, safeProducersPage]);
+  const producersRangeStart =
+    payrollProducerGroups.length === 0
+      ? 0
+      : safeProducersPage * PRODUCERS_LIST_PAGE_SIZE + 1;
+  const producersRangeEnd = Math.min(
+    payrollProducerGroups.length,
+    (safeProducersPage + 1) * PRODUCERS_LIST_PAGE_SIZE
+  );
+  const showProducersPager =
+    payrollProducerGroups.length > PRODUCERS_LIST_PAGE_SIZE ||
+    Boolean(payrollNextPageToken);
+
+  const pagedProducerKeys = useMemo(
+    () => pagedPayrollProducerGroups.map((group) => group.key),
+    [pagedPayrollProducerGroups]
+  );
+  const pagedProducerKeysKey = pagedProducerKeys.join("|");
+
+  useEffect(() => {
+    setProducersPage(0);
+  }, [producerGroupsKey, boardProducerFilter, searchQuery, pageTab]);
+
+  // First producer on the page open; rest collapsed.
+  useEffect(() => {
+    if (pageTab !== "view") return;
+    const keys = pagedProducerKeysKey
+      ? pagedProducerKeysKey.split("|").filter(Boolean)
+      : [];
+    setCollapsedProducerGroups(new Set(keys.slice(1)));
+  }, [pageTab, pagedProducerKeysKey]);
+
   const toggleProducerGroupCollapsed = useCallback((key: string) => {
     setCollapsedProducerGroups((prev) => {
       const next = new Set(prev);
@@ -1191,6 +1238,38 @@ export default function PayrollPage() {
       return next;
     });
   }, []);
+
+  const anyProducerGroupExpanded =
+    pagedProducerKeys.length > 0 &&
+    pagedProducerKeys.some((key) => !collapsedProducerGroups.has(key));
+
+  const toggleAllProducerGroupsCollapsed = useCallback(() => {
+    setCollapsedProducerGroups((prev) => {
+      if (anyProducerGroupExpanded) {
+        return new Set([...prev, ...pagedProducerKeys]);
+      }
+      const next = new Set(prev);
+      for (const key of pagedProducerKeys) next.delete(key);
+      return next;
+    });
+  }, [anyProducerGroupExpanded, pagedProducerKeys]);
+
+  const goToPrevProducersPage = useCallback(() => {
+    setProducersPage((p) => Math.max(0, p - 1));
+  }, []);
+
+  const goToNextProducersPage = useCallback(() => {
+    if (safeProducersPage < producersTotalPages - 1) {
+      setProducersPage((p) => Math.min(producersTotalPages - 1, p + 1));
+      return;
+    }
+    if (payrollNextPageToken) void loadMorePayrollBoard();
+  }, [
+    safeProducersPage,
+    producersTotalPages,
+    payrollNextPageToken,
+    loadMorePayrollBoard,
+  ]);
 
   const rushStateForRecord = useCallback(
     (rec: MTDRecord) => {
@@ -2769,6 +2848,68 @@ export default function PayrollPage() {
           </div>
         ) : pageTab === "view" ? (
           <div className="min-h-0 space-y-4">
+            {payrollProducerGroups.length > 0 &&
+            (showProducersPager || pagedPayrollProducerGroups.length > 1) ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-brand-line/70 bg-brand-surface/50 px-4 py-3">
+                <p className="text-[12px] font-medium text-brand-ink-tertiary">
+                  {showProducersPager
+                    ? payrollNextPageToken
+                      ? `Producers ${producersRangeStart}–${producersRangeEnd}`
+                      : `Producers ${producersRangeStart}–${producersRangeEnd} of ${payrollProducerGroups.length}`
+                    : `${payrollProducerGroups.length} producer${
+                        payrollProducerGroups.length === 1 ? "" : "s"
+                      }`}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  {pagedPayrollProducerGroups.length > 1 ? (
+                    <button
+                      type="button"
+                      onClick={toggleAllProducerGroupsCollapsed}
+                      className="inline-flex h-8 items-center rounded-xl border border-brand-line/60 bg-white px-3 text-[12px] font-semibold text-brand-ink-secondary shadow-sm transition hover:border-brand-line hover:bg-brand-bg hover:text-brand-ink"
+                    >
+                      {anyProducerGroupExpanded
+                        ? "Collapse all"
+                        : "Expand all"}
+                    </button>
+                  ) : null}
+                  {showProducersPager ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={
+                          safeProducersPage === 0 || payrollBoardLoadingMore
+                        }
+                        onClick={goToPrevProducersPage}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+                        aria-label="Previous producers page"
+                      >
+                        <ChevronLeft className="h-4 w-4" strokeWidth={2} />
+                      </button>
+                      <span className="min-w-[4.5rem] text-center text-[12px] font-semibold tabular-nums text-brand-ink-secondary">
+                        {payrollBoardLoadingMore
+                          ? "…"
+                          : payrollNextPageToken
+                            ? `Page ${safeProducersPage + 1}`
+                            : `${safeProducersPage + 1} / ${producersTotalPages}`}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={
+                          payrollBoardLoadingMore ||
+                          (safeProducersPage >= producersTotalPages - 1 &&
+                            !payrollNextPageToken)
+                        }
+                        onClick={goToNextProducersPage}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+                        aria-label="Next producers page"
+                      >
+                        <ChevronRight className="h-4 w-4" strokeWidth={2} />
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
             {payrollBoardLoading && filtered.length === 0 ? (
               <div className="dashboard-panel dashboard-panel-framed overflow-hidden">
                 <DataTable
@@ -2795,11 +2936,13 @@ export default function PayrollPage() {
                 />
               </div>
             ) : (
-              payrollProducerGroups.map((group, index) => {
+              pagedPayrollProducerGroups.map((group, index) => {
+                const displayIndex =
+                  safeProducersPage * PRODUCERS_LIST_PAGE_SIZE + index;
                 return (
                   <ProducerGroupSection
                     key={group.key}
-                    index={index}
+                    index={displayIndex}
                     name={group.name}
                     producer={group.producer}
                     initials={
@@ -2861,18 +3004,6 @@ export default function PayrollPage() {
                 );
               })
             )}
-            {Boolean(payrollNextPageToken) ? (
-              <div className="flex justify-center pt-1">
-                <button
-                  type="button"
-                  onClick={() => void loadMorePayrollBoard()}
-                  disabled={payrollBoardLoadingMore}
-                  className="inline-flex h-9 items-center rounded-xl border border-brand-line/60 bg-white px-4 text-[12px] font-semibold text-brand-ink shadow-sm transition hover:border-brand-line hover:bg-brand-bg disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {payrollBoardLoadingMore ? "Loading…" : "Load more"}
-                </button>
-              </div>
-            ) : null}
           </div>
         ) : pageTab === "voiceovers" ? (
           <VoiceoversPanel

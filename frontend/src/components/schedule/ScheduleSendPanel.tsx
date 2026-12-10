@@ -348,14 +348,15 @@ export function ScheduleSendPanel({
 
       const ready = !isProducerReady || isProducerReady(producerName);
       const rows = leanPreview || !ready ? [] : getRowsForProducer(producerName);
-      const mixCount = ready
-        ? leanPreview
-          ? 0
-          : rows.length
-        : producerCounts?.get(producerName) ?? 0;
+      // Tab badge may use the summary count; email copy waits for real rows so
+      // a late load cannot leave a huge stale mix count with an empty table.
+      const mixCount =
+        rows.length > 0
+          ? rows.length
+          : producerCounts?.get(producerName) ?? 0;
       const draft = buildScheduleMailDraft(
         producer,
-        mixCount,
+        rows.length,
         categoryLabel,
         emailTemplates.producer_schedule
       );
@@ -402,16 +403,12 @@ export function ScheduleSendPanel({
 
   /** Fill real rows + mix-count copy for the editor currently shown in the mail modal. */
   const hydratePreviewItem = useCallback(
-    (item: ScheduleSendPreviewItem): ScheduleSendPreviewItem => {
+    async (item: ScheduleSendPreviewItem): Promise<ScheduleSendPreviewItem> => {
       if (item.rows.length > 0 && item.mixCount > 0) return item;
       const producer = resolveSendProducer(item.producerName, producers);
       if (!producer) return item;
-      if (isProducerReady && !isProducerReady(item.producerName)) {
-        // Shown once loaded: the new rows refresh the preview items.
-        requestProducers?.([item.producerName]);
-        return item;
-      }
-      const rows = getRowsForProducer(item.producerName);
+      // Wait for the producer load so late data still fills the preview.
+      const rows = await fetchRowsForProducer(item.producerName);
       return {
         ...item,
         rows,
@@ -426,9 +423,7 @@ export function ScheduleSendPanel({
     },
     [
       producers,
-      getRowsForProducer,
-      isProducerReady,
-      requestProducers,
+      fetchRowsForProducer,
       categoryLabel,
       emailTemplates.producer_schedule,
     ]
@@ -923,6 +918,7 @@ export function ScheduleSendPanel({
         onSend={handleConfirmSend}
         resolveAttachmentRows={resolveAttachmentRows}
         hydratePreviewItem={hydratePreviewItem}
+        fetchAttachmentRows={fetchRowsForProducer}
         sendError={sendError}
         sent={sent}
         sentSummary={sentSummary}

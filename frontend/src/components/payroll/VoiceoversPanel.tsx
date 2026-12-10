@@ -1,8 +1,17 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { Loader2, Mic, Pencil, Plus, Trash2, X } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+  Mic,
+  Pencil,
+  Plus,
+  Trash2,
+  X,
+} from "lucide-react";
 import { OrderFormFilters } from "@/components/orders/OrderFormFilters";
 import { ProducerGroupSection } from "@/components/payroll/ProducerGroupSection";
 import { Avatar } from "@/components/ui/Avatar";
@@ -55,6 +64,8 @@ const DANCE_RATES = [
 
 /** Same page size as Payroll board DataTable. */
 const VOICEOVER_PAGE_SIZE = 10;
+/** Producer cards per Voiceovers page — matches Payroll / MTD. */
+const PRODUCERS_LIST_PAGE_SIZE = 10;
 
 function categoryFromForm(form: OrderFormType): "Cheer" | "Dance" {
   return voiceoverCategoryBucketForForm(form) ?? "Cheer";
@@ -92,6 +103,7 @@ export function VoiceoversPanel({
   const [collapsedGroups, setCollapsedGroups] = useState(
     () => new Set<string>()
   );
+  const [producersPage, setProducersPage] = useState(0);
 
   async function confirmDelete() {
     if (!deleteTarget || deletingId) return;
@@ -142,14 +154,68 @@ export function VoiceoversPanel({
     [voiceovers, producers]
   );
 
-  function toggleGroup(key: string) {
+  const producerGroupsKey = voiceoverGroups.map((g) => g.key).join("|");
+  const producersTotalPages = Math.max(
+    1,
+    Math.ceil(voiceoverGroups.length / PRODUCERS_LIST_PAGE_SIZE)
+  );
+  const safeProducersPage = Math.min(producersPage, producersTotalPages - 1);
+  const pagedVoiceoverGroups = useMemo(() => {
+    const start = safeProducersPage * PRODUCERS_LIST_PAGE_SIZE;
+    return voiceoverGroups.slice(start, start + PRODUCERS_LIST_PAGE_SIZE);
+  }, [voiceoverGroups, safeProducersPage]);
+  const producersRangeStart =
+    voiceoverGroups.length === 0
+      ? 0
+      : safeProducersPage * PRODUCERS_LIST_PAGE_SIZE + 1;
+  const producersRangeEnd = Math.min(
+    voiceoverGroups.length,
+    (safeProducersPage + 1) * PRODUCERS_LIST_PAGE_SIZE
+  );
+  const showProducersPager =
+    voiceoverGroups.length > PRODUCERS_LIST_PAGE_SIZE;
+
+  const pagedProducerKeys = useMemo(
+    () => pagedVoiceoverGroups.map((group) => group.key),
+    [pagedVoiceoverGroups]
+  );
+  const pagedProducerKeysKey = pagedProducerKeys.join("|");
+
+  useEffect(() => {
+    setProducersPage(0);
+  }, [producerGroupsKey, pageForm, pageCheerSubtype, pageDanceSubtype]);
+
+  // First producer on the page open; rest collapsed.
+  useEffect(() => {
+    const keys = pagedProducerKeysKey
+      ? pagedProducerKeysKey.split("|").filter(Boolean)
+      : [];
+    setCollapsedGroups(new Set(keys.slice(1)));
+  }, [pagedProducerKeysKey]);
+
+  const toggleGroup = useCallback((key: string) => {
     setCollapsedGroups((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
       return next;
     });
-  }
+  }, []);
+
+  const anyProducerGroupExpanded =
+    pagedProducerKeys.length > 0 &&
+    pagedProducerKeys.some((key) => !collapsedGroups.has(key));
+
+  const toggleAllProducerGroupsCollapsed = useCallback(() => {
+    setCollapsedGroups((prev) => {
+      if (anyProducerGroupExpanded) {
+        return new Set([...prev, ...pagedProducerKeys]);
+      }
+      const next = new Set(prev);
+      for (const key of pagedProducerKeys) next.delete(key);
+      return next;
+    });
+  }, [anyProducerGroupExpanded, pagedProducerKeys]);
 
   function producerFor(addon: PayrollAddon): Producer | null {
     if (addon.producerId) {
@@ -344,44 +410,103 @@ export function VoiceoversPanel({
           </p>
         </div>
       ) : (
-        voiceoverGroups.map((group, index) => {
-          const countLabel = `${group.rows.length} voiceover${
-            group.rows.length === 1 ? "" : "s"
-          }`;
-          const summary =
-            group.key === "__unassigned__"
-              ? countLabel
-              : `${countLabel} · ${formatPrice(group.total)}`;
-          return (
-            <ProducerGroupSection
-              key={group.key}
-              index={index}
-              name={group.name}
-              producer={group.producer}
-              initials={
-                group.key === "__unassigned__"
-                  ? "?"
-                  : group.producer?.initials || group.key
-              }
-              summary={summary}
-              collapsed={collapsedGroups.has(group.key)}
-              onToggle={() => toggleGroup(group.key)}
-            >
-              <div className="dashboard-panel dashboard-panel-framed overflow-hidden rounded-2xl">
-                <DataTable
-                  columns={columns}
-                  data={group.rows}
-                  rowKey={(addon) => addon.id}
-                  emptyMessage="No voiceovers yet"
-                  pageSize={VOICEOVER_PAGE_SIZE}
-                  resetKey={`${group.key}-${pageForm}-${pageCheerSubtype}-${pageDanceSubtype}`}
-                  embedded
-                  showScrollIndicator={false}
-                />
+        <>
+          {showProducersPager || pagedVoiceoverGroups.length > 1 ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-brand-line/70 bg-brand-surface/50 px-4 py-3">
+              <p className="text-[12px] font-medium text-brand-ink-tertiary">
+                {showProducersPager
+                  ? `Producers ${producersRangeStart}–${producersRangeEnd} of ${voiceoverGroups.length}`
+                  : `${voiceoverGroups.length} producer${
+                      voiceoverGroups.length === 1 ? "" : "s"
+                    }`}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {pagedVoiceoverGroups.length > 1 ? (
+                  <button
+                    type="button"
+                    onClick={toggleAllProducerGroupsCollapsed}
+                    className="inline-flex h-8 items-center rounded-xl border border-brand-line/60 bg-white px-3 text-[12px] font-semibold text-brand-ink-secondary shadow-sm transition hover:border-brand-line hover:bg-brand-bg hover:text-brand-ink"
+                  >
+                    {anyProducerGroupExpanded
+                      ? "Collapse all"
+                      : "Expand all"}
+                  </button>
+                ) : null}
+                {showProducersPager ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={safeProducersPage === 0}
+                      onClick={() =>
+                        setProducersPage((p) => Math.max(0, p - 1))
+                      }
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+                      aria-label="Previous producers page"
+                    >
+                      <ChevronLeft className="h-4 w-4" strokeWidth={2} />
+                    </button>
+                    <span className="min-w-[4.5rem] text-center text-[12px] font-semibold tabular-nums text-brand-ink-secondary">
+                      {safeProducersPage + 1} / {producersTotalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeProducersPage >= producersTotalPages - 1}
+                      onClick={() =>
+                        setProducersPage((p) =>
+                          Math.min(producersTotalPages - 1, p + 1)
+                        )
+                      }
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+                      aria-label="Next producers page"
+                    >
+                      <ChevronRight className="h-4 w-4" strokeWidth={2} />
+                    </button>
+                  </div>
+                ) : null}
               </div>
-            </ProducerGroupSection>
-          );
-        })
+            </div>
+          ) : null}
+          {pagedVoiceoverGroups.map((group, index) => {
+            const countLabel = `${group.rows.length} voiceover${
+              group.rows.length === 1 ? "" : "s"
+            }`;
+            const summary =
+              group.key === "__unassigned__"
+                ? countLabel
+                : `${countLabel} · ${formatPrice(group.total)}`;
+            const displayIndex =
+              safeProducersPage * PRODUCERS_LIST_PAGE_SIZE + index;
+            return (
+              <ProducerGroupSection
+                key={group.key}
+                index={displayIndex}
+                name={group.name}
+                producer={group.producer}
+                initials={
+                  group.key === "__unassigned__"
+                    ? "?"
+                    : group.producer?.initials || group.key
+                }
+                summary={summary}
+                collapsed={collapsedGroups.has(group.key)}
+                onToggle={() => toggleGroup(group.key)}
+              >
+                <div className="dashboard-panel dashboard-panel-framed overflow-hidden rounded-2xl">
+                  <DataTable
+                    columns={columns}
+                    data={group.rows}
+                    rowKey={(addon) => addon.id}
+                    emptyMessage="No voiceovers yet"
+                    pageSize={VOICEOVER_PAGE_SIZE}
+                    resetKey={`${group.key}-${pageForm}-${pageCheerSubtype}-${pageDanceSubtype}`}
+                    embedded
+                    showScrollIndicator={false}
+                  />
+                </div>
+              </ProducerGroupSection>
+            );
+          })}
+        </>
       )}
 
       {/* Mount only while open — avoid allOrders program scan when closed. */}

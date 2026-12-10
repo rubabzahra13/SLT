@@ -10,7 +10,16 @@ import {
   useState,
 } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { CalendarClock, Eye, Mail, Pencil, Plus, Trash2 } from "lucide-react";
+import {
+  CalendarClock,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  Mail,
+  Pencil,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { ProducerAvailabilityModal } from "@/components/producers/ProducerAvailabilityModal";
 import { ProducerDeleteHost } from "@/components/producers/ProducerDeleteHost";
@@ -47,6 +56,9 @@ function formatProducerAddedAt(value?: string | null): string | null {
   return `${day} · ${time}`;
 }
 
+/** Producer cards per roster page. */
+const PRODUCERS_PAGE_SIZE = 22;
+
 type ProducersRosterGridProps = {
   producers: Producer[];
   isViewOnly: boolean;
@@ -64,9 +76,69 @@ const ProducersRosterGrid = memo(function ProducersRosterGrid({
   onDelete,
   onOpenAvailability,
 }: ProducersRosterGridProps) {
+  const producersKey = useMemo(
+    () => producers.map((p) => p.uuid || p.id).join("|"),
+    [producers]
+  );
+  const [page, setPage] = useState(0);
+  const totalPages = Math.max(
+    1,
+    Math.ceil(producers.length / PRODUCERS_PAGE_SIZE)
+  );
+  const safePage = Math.min(page, totalPages - 1);
+  const pagedProducers = useMemo(() => {
+    const start = safePage * PRODUCERS_PAGE_SIZE;
+    return producers.slice(start, start + PRODUCERS_PAGE_SIZE);
+  }, [producers, safePage]);
+  const rangeStart =
+    producers.length === 0 ? 0 : safePage * PRODUCERS_PAGE_SIZE + 1;
+  const rangeEnd = Math.min(
+    producers.length,
+    (safePage + 1) * PRODUCERS_PAGE_SIZE
+  );
+  const showPager = producers.length > PRODUCERS_PAGE_SIZE;
+
+  useEffect(() => {
+    setPage(0);
+  }, [producersKey]);
+
   return (
-    <div className="grid auto-rows-fr items-stretch gap-4 px-6 pb-6 pt-5 sm:grid-cols-2 lg:grid-cols-3 lg:px-8 xl:grid-cols-4">
-      {producers.map((producer) => {
+    <div className="space-y-4 px-6 pb-6 pt-5 lg:px-8">
+      {showPager ? (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-brand-line/70 bg-brand-surface/50 px-4 py-3">
+          <p className="text-[12px] font-medium text-brand-ink-tertiary">
+            Producers {rangeStart}–{rangeEnd} of {producers.length}
+          </p>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage === 0}
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+              aria-label="Previous producers page"
+            >
+              <ChevronLeft className="h-4 w-4" strokeWidth={2} />
+            </button>
+            <span className="min-w-[4.5rem] text-center text-[12px] font-semibold tabular-nums text-brand-ink-secondary">
+              {safePage + 1} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages - 1}
+              onClick={() =>
+                setPage((p) => Math.min(totalPages - 1, p + 1))
+              }
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+              aria-label="Next producers page"
+            >
+              <ChevronRight className="h-4 w-4" strokeWidth={2} />
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="grid auto-rows-fr items-stretch gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+      {pagedProducers.map((producer) => {
         const categories = getProducerCategories(producer);
         const headerLabel = getProducerHeaderLabel(categories);
         const categoryTip =
@@ -189,6 +261,7 @@ const ProducersRosterGrid = memo(function ProducersRosterGrid({
           </span>
         </button>
       ) : null}
+      </div>
     </div>
   );
 });
