@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, Trash2, X } from "lucide-react";
 import type { ProducerFacingPayrollRow } from "@/lib/export-csv";
 
-const PAGE_SIZE = 8;
+const PAGE_SIZE = 10;
 
 type ProducerVoiceoversModalProps = {
   open: boolean;

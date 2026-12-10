@@ -31,6 +31,10 @@ import { PayrollSendPanel } from "@/components/payroll/PayrollSendPanel";
 import { PayrollSendToolbar } from "@/components/payroll/PayrollSendToolbar";
 import { useSendProducerData } from "@/hooks/useSendProducerData";
 import {
+  PAYROLL_PRODUCER_PAGE_SIZE,
+  usePayrollProducerPages,
+} from "@/hooks/usePayrollProducerPages";
+import {
   readStatementHiddenColumns,
   writeStatementHiddenColumns,
 } from "@/lib/statement-column-visibility";
@@ -256,7 +260,7 @@ export default function PayrollPage() {
   const searchParams = useSearchParams();
   const focusParam = searchParams.get("focus");
   const {
-    allOrders,
+    allOrders: appOrders,
     producers,
     payrollAddons,
     addPayrollAddon,
@@ -336,6 +340,8 @@ export default function PayrollPage() {
     () => new Set<string>()
   );
   const [producersPage, setProducersPage] = useState(0);
+  /** Which page of cards the open/closed state was set for. */
+  const [collapsedForKeys, setCollapsedForKeys] = useState("");
 
   const [formState, setFormState] = useState<OrderFormType>(() =>
     typeof window !== "undefined"
@@ -366,6 +372,31 @@ export default function PayrollPage() {
   const [searchQuery, setSearchQuery] = useState(() =>
     typeof window !== "undefined" ? readStoredPayrollFilters().search : ""
   );
+
+  // Payroll tab: producer list first, then each producer's mixes 10 at a time.
+  const producerPages = usePayrollProducerPages({
+    enabled: pageTab === "view",
+    search: searchQuery,
+  });
+  const allOrders = useMemo(() => {
+    if (producerPages.orders.length === 0) return appOrders;
+    const byId = new Map(appOrders.map((o) => [o.id, o]));
+    for (const order of producerPages.orders) byId.set(order.id, order);
+    return [...byId.values()];
+  }, [appOrders, producerPages.orders]);
+  /** Every Payroll-tab mix loaded so far, and which producer card it is on. */
+  const { payrollPageRecords, producerKeyByRecordId } = useMemo(() => {
+    const records: MTDRecord[] = [];
+    const keyById = new Map<string, string>();
+    for (const [key, store] of Object.entries(producerPages.stores)) {
+      for (const rec of store.records) {
+        if (keyById.has(rec.id)) continue;
+        keyById.set(rec.id, key);
+        records.push(rec);
+      }
+    }
+    return { payrollPageRecords: records, producerKeyByRecordId: keyById };
+  }, [producerPages.stores]);
 
   const [sendPeriodModalOpen, setSendPeriodModalOpen] = useState(false);
   const [sendPeriod, setSendPeriod] = useState<SendPeriodSelection | null>(
@@ -619,7 +650,7 @@ export default function PayrollPage() {
         ? []
         : [
             ...(pageTab === "view"
-              ? payrollBoardRecords
+              ? payrollPageRecords
               : unpaidPayrollForPanels),
           ]
             .filter(
@@ -633,7 +664,7 @@ export default function PayrollPage() {
             ),
     [
       pageTab,
-      payrollBoardRecords,
+      payrollPageRecords,
       unpaidPayrollForPanels,
       optimisticPaidIds,
     ]
@@ -1051,62 +1082,106 @@ export default function PayrollPage() {
     if (changed) setArchiveSelectedIds(next);
   }, [pageTab, filtered, archiveSelectedIds]);
 
-  /** Send-style producer cards — mixes + VO-only producers (same payout lines as Send). */
+  /** Toolbar producer, else Filters → Assigned producer ("all" when none). */
+  const boardProducerChoice =
+    boardProducerFilter && boardProducerFilter !== "all"
+      ? boardProducerFilter
+      : tableFilters.assignedProducer && tableFilters.assignedProducer !== "All"
+        ? tableFilters.assignedProducer
+        : "all";
+
+  /**
+   * Filters or a sort other than newest need a producer's every mix to be
+   * right, so an open card then loads all of them (in big pages). Plain
+   * newest-first loads 10 at a time as pages are reached.
+   */
+  const payrollRowFiltersActive = useMemo(() => {
+    const sortBy = tableFilters.sortBy ?? "newest";
+    if (sortBy !== "newest" && sortBy !== "none") return true;
+    const defaults = DEFAULT_MTD_TABLE_FILTERS;
+    return (
+      tableFilters.packageTier !== defaults.packageTier ||
+      tableFilters.timeLimit !== defaults.timeLimit ||
+      tableFilters.split !== defaults.split ||
+      tableFilters.requestedProducer !== defaults.requestedProducer ||
+      tableFilters.scheduleFilter !== defaults.scheduleFilter ||
+      (tableFilters.infoFilter ?? "all") !== defaults.infoFilter ||
+      (tableFilters.dateFilter?.type ?? "all") !== "all"
+    );
+  }, [tableFilters]);
+  /** Rows are narrowed on screen, so the server counts no longer apply. */
+  const payrollRowsClientFiltered =
+    payrollRowFiltersActive || searchInput.trim() !== searchQuery.trim();
+
+  /** Producer cards: from the producer list, plus voiceover-only producers. */
   const payrollProducerGroups = useMemo(() => {
-    if (!boardTabActive) return [];
+    if (pageTab !== "view") return [];
 
     type Group = {
       key: string;
       name: string;
       producer?: (typeof producers)[number];
+      /** Key the server pages this producer's mixes by; null for VO-only. */
+      loadKey: string | null;
+      /** Unpaid mixes on the server, less ones paid or deleted since. */
+      mixTotal: number;
       rows: MTDRecord[];
-      total: number;
-      mixCount: number;
       voiceoverCount: number;
       voiceoverRows: ProducerFacingPayrollRow[];
     };
     const groups: Group[] = [];
-    const indexByKey = new Map<string, number>();
+    const byLoadKey = new Map<string, Group>();
+    const byProducerId = new Map<string, Group>();
 
-    const ensureGroup = (
-      key: string,
-      name: string,
-      producer?: (typeof producers)[number]
-    ): Group => {
-      let idx = indexByKey.get(key);
-      if (idx === undefined) {
-        idx = groups.length;
-        indexByKey.set(key, idx);
-        groups.push({
-          key,
-          name,
-          producer,
-          rows: [],
-          total: 0,
-          mixCount: 0,
-          voiceoverCount: 0,
-          voiceoverRows: [],
-        });
-      }
-      return groups[idx];
+    const chosen =
+      boardProducerChoice === "all"
+        ? null
+        : findProducerByAssignmentKey(boardProducerChoice, producers);
+    const wanted = (
+      producer: (typeof producers)[number] | undefined,
+      name: string
+    ) => {
+      if (boardProducerChoice === "all") return true;
+      if (chosen) return producer?.id === chosen.id;
+      return normalizeProducerKey(name) === normalizeProducerKey(boardProducerChoice);
     };
 
-    for (const rec of filtered) {
-      const raw = (rec.assignedProducer || "").trim();
-      const producer = raw
-        ? findProducerByAssignmentKey(raw, producers)
-        : undefined;
-      const key = !raw
-        ? "__unassigned__"
-        : producer
-          ? producerAssignmentKey(producer)
-          : normalizeProducerKey(raw);
-      const name = producer?.name?.trim() || raw || "Unassigned";
-      ensureGroup(key, name, producer).rows.push(rec);
+    for (const summary of producerPages.summaries ?? []) {
+      const isRaw = summary.key.startsWith("raw:");
+      const raw = isRaw ? summary.key.slice(4) : "";
+      const producer = isRaw
+        ? raw
+          ? findProducerByAssignmentKey(raw, producers)
+          : undefined
+        : producers.find((p) => p.id === summary.key);
+      const name = producer?.name?.trim() || summary.name || "Unassigned";
+      if (!wanted(producer, name)) continue;
+      const store = producerPages.stores[summary.key];
+      const group: Group = {
+        key: isRaw && !raw ? "__unassigned__" : summary.key,
+        name,
+        producer,
+        loadKey: summary.key,
+        mixTotal: Math.max(0, summary.count - (store?.removed ?? 0)),
+        rows: [],
+        voiceoverCount: 0,
+        voiceoverRows: [],
+      };
+      groups.push(group);
+      byLoadKey.set(summary.key, group);
+      if (producer && !byProducerId.has(producer.id)) {
+        byProducerId.set(producer.id, group);
+      }
     }
 
-    // VO-only producers appear on Send Statements but were missing from Payroll.
-    if (pageTab === "view") {
+    for (const rec of filtered) {
+      const loadKey = producerKeyByRecordId.get(rec.id);
+      const group = loadKey ? byLoadKey.get(loadKey) : undefined;
+      if (group) group.rows.push(rec);
+    }
+
+    // VO-only producers appear on Send Statements, so they show here too.
+    if (!searchQuery.trim()) {
       for (const addon of payrollAddons) {
         if (addon.addonType !== "voiceover") continue;
         const producer =
@@ -1114,75 +1189,64 @@ export default function PayrollPage() {
             ? producers.find((p) => p.id === addon.producerId)
             : undefined) ||
           findProducerByAssignmentKey(addon.producerInitials, producers);
-        if (!producer?.name?.trim()) continue;
-        const key = producerAssignmentKey(producer);
-        ensureGroup(key, producer.name.trim(), producer);
+        if (!producer?.name?.trim() || byProducerId.has(producer.id)) continue;
+        if (!wanted(producer, producer.name)) continue;
+        const group: Group = {
+          key: producerAssignmentKey(producer),
+          name: producer.name.trim(),
+          producer,
+          loadKey: null,
+          mixTotal: 0,
+          rows: [],
+          voiceoverCount: 0,
+          voiceoverRows: [],
+        };
+        groups.push(group);
+        byProducerId.set(producer.id, group);
       }
     }
 
-    const withTotals = groups.map((group) => {
-      if (group.key === "__unassigned__") {
-        return {
-          ...group,
-          total: 0,
-          mixCount: group.rows.length,
-          voiceoverCount: 0,
-          voiceoverRows: [] as ProducerFacingPayrollRow[],
-        };
-      }
-      // Same statement builder as Send — mixes in this card + VO addons for producer.
-      const statementRows = getProducerFacingPayrollRows(
-        group.rows,
+    // Voiceover lines only (no mixes passed): the same builder as Send.
+    for (const group of groups) {
+      if (group.key === "__unassigned__") continue;
+      group.voiceoverRows = getProducerFacingPayrollRows(
+        [],
         allOrders,
         producers,
         group.name,
         undefined,
         payrollAddons,
         orderById
-      );
-      const voiceoverRows = statementRows.filter(isVoiceoverStatementRow);
-      const total = statementRows.reduce(
-        (sum, row) => sum + (row.rawTotalPayout || 0),
-        0
-      );
-      return {
-        ...group,
-        mixCount: group.rows.length,
-        voiceoverCount: voiceoverRows.length,
-        voiceoverRows,
-        total,
-      };
-    });
+      ).filter(isVoiceoverStatementRow);
+      group.voiceoverCount = group.voiceoverRows.length;
+    }
 
-    // Drop empty cards (no filtered mixes and no VOs).
-    const nonEmpty = withTotals.filter(
-      (g) =>
-        g.key === "__unassigned__"
-          ? g.rows.length > 0
-          : g.rows.length > 0 || g.voiceoverCount > 0
+    const nonEmpty = groups.filter(
+      (g) => g.mixTotal > 0 || g.rows.length > 0 || g.voiceoverCount > 0
     );
 
-    // A-Z / Z-A = producer card order (not program name). Unassigned stays last.
-    const sortBy = tableFilters.sortBy ?? "newest";
-    if (sortBy !== "name_az" && sortBy !== "name_za") return nonEmpty;
-
+    // Server list is A-Z; Z-A flips it. Unassigned stays last.
     const assigned = nonEmpty.filter((g) => g.key !== "__unassigned__");
     const unassigned = nonEmpty.filter((g) => g.key === "__unassigned__");
     assigned.sort((a, b) => {
       const cmp = a.name.localeCompare(b.name, undefined, {
         sensitivity: "base",
       });
-      return sortBy === "name_az" ? cmp : -cmp;
+      return tableFilters.sortBy === "name_za" ? -cmp : cmp;
     });
     return [...assigned, ...unassigned];
   }, [
-    boardTabActive,
     pageTab,
+    producerPages.summaries,
+    producerPages.stores,
+    producerKeyByRecordId,
+    boardProducerChoice,
     filtered,
     producers,
     allOrders,
     payrollAddons,
     orderById,
+    searchQuery,
     tableFilters.sortBy,
   ]);
 
@@ -1208,8 +1272,7 @@ export default function PayrollPage() {
     (safeProducersPage + 1) * PRODUCERS_LIST_PAGE_SIZE
   );
   const showProducersPager =
-    payrollProducerGroups.length > PRODUCERS_LIST_PAGE_SIZE ||
-    Boolean(payrollNextPageToken);
+    payrollProducerGroups.length > PRODUCERS_LIST_PAGE_SIZE;
 
   const pagedProducerKeys = useMemo(
     () => pagedPayrollProducerGroups.map((group) => group.key),
@@ -1228,6 +1291,7 @@ export default function PayrollPage() {
       ? pagedProducerKeysKey.split("|").filter(Boolean)
       : [];
     setCollapsedProducerGroups(new Set(keys.slice(1)));
+    setCollapsedForKeys(pagedProducerKeysKey);
   }, [pageTab, pagedProducerKeysKey]);
 
   const toggleProducerGroupCollapsed = useCallback((key: string) => {
@@ -1259,17 +1323,85 @@ export default function PayrollPage() {
   }, []);
 
   const goToNextProducersPage = useCallback(() => {
-    if (safeProducersPage < producersTotalPages - 1) {
-      setProducersPage((p) => Math.min(producersTotalPages - 1, p + 1));
-      return;
+    setProducersPage((p) => Math.min(producersTotalPages - 1, p + 1));
+  }, [producersTotalPages]);
+
+  // Open cards on this page load their first 10 mixes (or all of them while
+  // filters are on). Later pages load as the card's table reaches them.
+  const { loadNext: loadNextProducerPage, loadAll: loadAllProducerRows } =
+    producerPages;
+  useEffect(() => {
+    if (pageTab !== "view") return;
+    // Wait until this page's cards have their open/closed state, so closed
+    // cards do not load.
+    if (collapsedForKeys !== pagedProducerKeysKey) return;
+    for (const group of pagedPayrollProducerGroups) {
+      if (!group.loadKey || collapsedProducerGroups.has(group.key)) continue;
+      const store = producerPages.stores[group.loadKey];
+      if (store?.loading || store?.error) continue;
+      if (payrollRowFiltersActive) {
+        if (!store?.started || store.nextPageToken) {
+          void loadAllProducerRows(group.loadKey).catch(() => {
+            /* card shows the error */
+          });
+        }
+      } else if (!store?.started) {
+        void loadNextProducerPage(group.loadKey);
+      }
     }
-    if (payrollNextPageToken) void loadMorePayrollBoard();
   }, [
-    safeProducersPage,
-    producersTotalPages,
-    payrollNextPageToken,
-    loadMorePayrollBoard,
+    pageTab,
+    pagedPayrollProducerGroups,
+    collapsedProducerGroups,
+    collapsedForKeys,
+    pagedProducerKeysKey,
+    producerPages.stores,
+    payrollRowFiltersActive,
+    loadNextProducerPage,
+    loadAllProducerRows,
   ]);
+
+  /** Mark all as paid waits for the producer's every mix, then confirms. */
+  const [markAllLoadingKey, setMarkAllLoadingKey] = useState<string | null>(
+    null
+  );
+  const startMarkAllPaid = useCallback(
+    async (groupKey: string, loadKey: string | null) => {
+      if (loadKey) {
+        setMarkAllLoadingKey(groupKey);
+        try {
+          await loadAllProducerRows(loadKey);
+        } catch (err) {
+          addAlert({
+            tone: "error",
+            title: "Could not load every mix",
+            message: err instanceof Error ? err.message : "Please try again.",
+          });
+          setMarkAllLoadingKey(null);
+          return;
+        }
+      }
+      // The confirm opens from the effect below once the rows are on the card.
+      setMarkAllLoadingKey(null);
+      setPendingMarkAllKey(groupKey);
+    },
+    [loadAllProducerRows, addAlert]
+  );
+  const [pendingMarkAllKey, setPendingMarkAllKey] = useState<string | null>(
+    null
+  );
+  useEffect(() => {
+    if (!pendingMarkAllKey) return;
+    setPendingMarkAllKey(null);
+    const group = payrollProducerGroups.find((g) => g.key === pendingMarkAllKey);
+    if (!group || group.rows.length + group.voiceoverRows.length === 0) return;
+    setMarkPaidRecord(null);
+    setMarkPaidGroup({
+      name: group.name,
+      rows: group.rows,
+      voiceoverIds: group.voiceoverRows.map((row) => row.recId),
+    });
+  }, [pendingMarkAllKey, payrollProducerGroups]);
 
   const rushStateForRecord = useCallback(
     (rec: MTDRecord) => {
@@ -2853,9 +2985,7 @@ export default function PayrollPage() {
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand-line/70 bg-brand-surface/50 px-3 py-1.5">
                 <p className="text-[11px] font-medium text-brand-ink-tertiary">
                   {showProducersPager
-                    ? payrollNextPageToken
-                      ? `Producers ${producersRangeStart}–${producersRangeEnd}`
-                      : `Producers ${producersRangeStart}–${producersRangeEnd} of ${payrollProducerGroups.length}`
+                    ? `Producers ${producersRangeStart}–${producersRangeEnd} of ${payrollProducerGroups.length}`
                     : `${payrollProducerGroups.length} producer${
                         payrollProducerGroups.length === 1 ? "" : "s"
                       }`}
@@ -2876,9 +3006,7 @@ export default function PayrollPage() {
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        disabled={
-                          safeProducersPage === 0 || payrollBoardLoadingMore
-                        }
+                        disabled={safeProducersPage === 0}
                         onClick={goToPrevProducersPage}
                         className="inline-flex h-7 w-7 items-center justify-center rounded-md text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
                         aria-label="Previous producers page"
@@ -2886,19 +3014,11 @@ export default function PayrollPage() {
                         <ChevronLeft className="h-3.5 w-3.5" strokeWidth={2} />
                       </button>
                       <span className="min-w-[4rem] text-center text-[11px] font-semibold tabular-nums text-brand-ink-secondary">
-                        {payrollBoardLoadingMore
-                          ? "…"
-                          : payrollNextPageToken
-                            ? `Page ${safeProducersPage + 1}`
-                            : `${safeProducersPage + 1} / ${producersTotalPages}`}
+                        {`${safeProducersPage + 1} / ${producersTotalPages}`}
                       </span>
                       <button
                         type="button"
-                        disabled={
-                          payrollBoardLoadingMore ||
-                          (safeProducersPage >= producersTotalPages - 1 &&
-                            !payrollNextPageToken)
-                        }
+                        disabled={safeProducersPage >= producersTotalPages - 1}
                         onClick={goToNextProducersPage}
                         className="inline-flex h-7 w-7 items-center justify-center rounded-md text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
                         aria-label="Next producers page"
@@ -2910,7 +3030,18 @@ export default function PayrollPage() {
                 </div>
               </div>
             ) : null}
-            {payrollBoardLoading && filtered.length === 0 ? (
+            {producerPages.error && !producerPages.summaries ? (
+              <div className="py-12 text-center text-[13px] text-brand-ink-secondary">
+                <p>Payroll could not be loaded: {producerPages.error}</p>
+                <button
+                  type="button"
+                  onClick={producerPages.reload}
+                  className="mt-2 font-semibold text-brand-blue"
+                >
+                  Try again
+                </button>
+              </div>
+            ) : !producerPages.summaries ? (
               <div className="dashboard-panel dashboard-panel-framed overflow-hidden">
                 <DataTable
                   columns={visibleColumns}
@@ -2929,7 +3060,11 @@ export default function PayrollPage() {
                   columns={visibleColumns}
                   data={[]}
                   rowKey={(rec) => rec.id}
-                  emptyMessage={emptyMessage}
+                  emptyMessage={
+                    searchQuery.trim() || boardProducerChoice !== "all"
+                      ? "No unpaid mixes match the current search or producer."
+                      : emptyMessage
+                  }
                   pageSize={10}
                   embedded
                   showScrollIndicator={false}
@@ -2964,42 +3099,93 @@ export default function PayrollPage() {
                     }
                     onMoveAllToArchive={
                       isViewOnly ||
-                      group.rows.length + group.voiceoverRows.length === 0
+                      group.mixTotal +
+                        group.rows.length +
+                        group.voiceoverRows.length ===
+                        0 ||
+                      markAllLoadingKey !== null
                         ? undefined
-                        : () => {
-                            setMarkPaidRecord(null);
-                            setMarkPaidGroup({
-                              name: group.name,
-                              rows: group.rows,
-                              voiceoverIds: group.voiceoverRows.map(
-                                (row) => row.recId
-                              ),
-                            });
-                          }
+                        : () => void startMarkAllPaid(group.key, group.loadKey)
                     }
-                    moveAllDisabled={isViewOnly}
+                    moveAllDisabled={isViewOnly || markAllLoadingKey !== null}
                   >
-                    {group.rows.length > 0 ? (
-                      <div className="dashboard-panel dashboard-panel-framed overflow-hidden rounded-2xl">
-                        <DataTable
-                          key={`view-${group.key}`}
-                          columns={visibleColumns}
-                          data={group.rows}
-                          rowKey={(rec) => rec.id}
-                          emptyMessage={emptyMessage}
-                          pageSize={10}
-                          resetKey={`view-${group.key}-${searchQuery}-${boardProducerFilter}`}
-                          embedded
-                          showScrollIndicator={false}
-                          highlightRowKey={highlightId}
-                          onClearHighlight={clearHighlight}
-                        />
-                      </div>
-                    ) : (
-                      <p className="px-1 text-[12px] text-brand-ink-secondary">
-                        No unpaid mixes. Voiceover payouts only.
+                    {markAllLoadingKey === group.key ? (
+                      <p className="px-1 pb-2 text-[12px] text-brand-ink-secondary">
+                        Loading every mix for {group.name}…
                       </p>
-                    )}
+                    ) : null}
+                    {(() => {
+                      const store = group.loadKey
+                        ? producerPages.stores[group.loadKey]
+                        : undefined;
+                      if (!group.loadKey || (group.mixTotal === 0 && group.rows.length === 0)) {
+                        return (
+                          <p className="px-1 text-[12px] text-brand-ink-secondary">
+                            No unpaid mixes. Voiceover payouts only.
+                          </p>
+                        );
+                      }
+                      if (store?.error && group.rows.length === 0) {
+                        return (
+                          <p className="px-1 text-[12px] text-brand-ink-secondary">
+                            Mixes could not be loaded: {store.error}{" "}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void loadNextProducerPage(group.loadKey!)
+                              }
+                              className="font-semibold text-brand-blue"
+                            >
+                              Try again
+                            </button>
+                          </p>
+                        );
+                      }
+                      const waitingForAll =
+                        payrollRowFiltersActive &&
+                        Boolean(!store?.started || store?.nextPageToken);
+                      const loadKey = group.loadKey;
+                      return (
+                        <div className="dashboard-panel dashboard-panel-framed overflow-hidden rounded-2xl">
+                          <DataTable
+                            key={`view-${group.key}`}
+                            columns={visibleColumns}
+                            data={waitingForAll ? [] : group.rows}
+                            rowKey={(rec) => rec.id}
+                            emptyMessage={
+                              payrollRowsClientFiltered
+                                ? "No mixes for this producer match the current filters."
+                                : emptyMessage
+                            }
+                            loading={
+                              waitingForAll ||
+                              (!store?.started && group.rows.length === 0)
+                            }
+                            pageSize={PAYROLL_PRODUCER_PAGE_SIZE}
+                            totalCount={
+                              payrollRowsClientFiltered
+                                ? undefined
+                                : group.mixTotal
+                            }
+                            hasMore={
+                              !payrollRowFiltersActive &&
+                              Boolean(store?.nextPageToken)
+                            }
+                            onLoadMore={
+                              payrollRowFiltersActive
+                                ? undefined
+                                : () => void loadNextProducerPage(loadKey)
+                            }
+                            loadingMore={Boolean(store?.loading)}
+                            resetKey={`view-${group.key}-${searchQuery}-${boardProducerFilter}-${payrollRowFiltersActive}`}
+                            embedded
+                            showScrollIndicator={false}
+                            highlightRowKey={highlightId}
+                            onClearHighlight={clearHighlight}
+                          />
+                        </div>
+                      );
+                    })()}
                   </ProducerGroupSection>
                 );
               })

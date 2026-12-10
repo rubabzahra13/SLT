@@ -16,12 +16,15 @@ export type SendProducerSummary = {
 
 export async function fetchSendProducersApi(
   kind: SendKind,
-  ranges: readonly { start: string; end: string }[]
+  ranges: readonly { start: string; end: string }[],
+  opts: { search?: string; includeUnassigned?: boolean } = {}
 ): Promise<SendProducerSummary[]> {
   const qs = new URLSearchParams({ kind });
   if (ranges.length > 0) {
     qs.set("ranges", ranges.map((r) => `${r.start}_${r.end}`).join(","));
   }
+  if (opts.search?.trim()) qs.set("search", opts.search.trim());
+  if (opts.includeUnassigned) qs.set("include_unassigned", "true");
   const res = await apiClient.get<{ producers: SendProducerSummary[] }>(
     `/api/send/producers?${qs}`
   );
@@ -51,4 +54,26 @@ export async function fetchSendRowsApi(
     token = page.next_page_token;
   } while (token);
   return { records, orders };
+}
+
+/** One page of a producer's rows. */
+export async function fetchSendRowsPageApi(
+  kind: RowsKind,
+  producerKey: string,
+  opts: { pageSize?: number; pageToken?: string | null; search?: string } = {}
+): Promise<{ records: MTDRecord[]; orders: Order[]; nextPageToken: string | null }> {
+  const qs = new URLSearchParams({ kind, producer: producerKey });
+  if (opts.pageSize) qs.set("page_size", String(opts.pageSize));
+  if (opts.pageToken) qs.set("page_token", opts.pageToken);
+  if (opts.search?.trim()) qs.set("search", opts.search.trim());
+  const page: {
+    mtd: BackendMTDRecord[];
+    orders: BackendOrder[];
+    next_page_token: string | null;
+  } = await apiClient.get(`/api/send/rows?${qs}`);
+  return {
+    records: page.mtd.map(transformMTDRecord),
+    orders: page.orders.map((o) => transformOrder(o)),
+    nextPageToken: page.next_page_token,
+  };
 }

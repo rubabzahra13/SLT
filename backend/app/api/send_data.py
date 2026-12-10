@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.api.auth import get_current_user
 from app.api.mtd import _mtd_load_options, _mtd_payroll_unpaid_filter, _serialize_mtd
+from app.api.mtd_board import _board_timestamp
 from app.api.orders import _serialize_order
 from app.api.orders_board import _assigned_expr, _flagged_expr
 from app.core.database import get_db
@@ -112,10 +113,32 @@ def _assigned_orders_without_mtd(query):
     )
 
 
+def _search_filter(search: str | None):
+    """Same match as the Payroll board search box; None when there is no term."""
+    term = (search or "").strip()
+    if not term:
+        return None
+    like = f"%{term}%"
+    return or_(
+        Order.school_gym_name.ilike(like),
+        Order.team_name.ilike(like),
+        Order.coach_name.ilike(like),
+        Order.contact_name.ilike(like),
+        MTDRecord.invoice.ilike(like),
+        MTDRecord.section.ilike(like),
+    )
+
+
 def _producer_filter(db: Session, key: str):
     """Rows of one producer: their id, or exact initials / name on older rows."""
     if key.startswith(RAW_PREFIX):
         raw = key[len(RAW_PREFIX):].strip().upper()
+        if not raw:
+            # Unassigned rows.
+            return and_(
+                Order.assigned_producer_id.is_(None),
+                func.trim(func.coalesce(Order.assigned_producer, "")) == "",
+            )
         return and_(
             Order.assigned_producer_id.is_(None),
             func.upper(func.trim(Order.assigned_producer)) == raw,
@@ -155,6 +178,8 @@ class SendProducersResponse(BaseModel):
 def send_producers(
     kind: Kind,
     ranges: str | None = None,
+    search: str | None = None,
+    include_unassigned: bool = False,
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
@@ -162,7 +187,10 @@ def send_producers(
     periods = _parse_ranges(ranges)
     rows: list[tuple] = []
     if kind == "payroll":
-        unpaid = _mtd_payroll_unpaid_filter()
+        unpaid = list(_mtd_payroll_unpaid_filter())
+        matches = _search_filter(search)
+        if matches is not None:
+            unpaid.append(matches)
         for pid, text, completed, start, end in (
             db.query(
                 Order.assigned_producer_id,
@@ -213,6 +241,11 @@ def send_producers(
             labels[key] = names[key]
         else:
             raw = (text or "").strip()
+            if not raw and include_unassigned:
+                # The Payroll board lists unassigned mixes in their own card.
+                labels[RAW_PREFIX] = "Unassigned"
+                counts[RAW_PREFIX] = counts.get(RAW_PREFIX, 0) + 1
+                continue
             if is_first_available_request(raw):
                 continue
             upper = raw.upper()
@@ -220,7 +253,7 @@ def send_producers(
                 found = resolve_producer_by_assignment_key(db, raw)
                 resolved_text[upper] = str(found.id) if found else None
             key = resolved_text[upper] or f"{RAW_PREFIX}{upper}"
-            labels[key] = names.get(key, raw)
+            labels[key] = names.get(key, raw) or "Unassigned"
         counts[key] = counts.get(key, 0) + 1
 
     out = [
@@ -243,6 +276,7 @@ def send_rows(
     producer: str,
     page_size: int = Query(ROWS_PAGE_SIZE, ge=1, le=500),
     page_token: str | None = Depends(page_token_query),
+    search: str | None = None,
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
@@ -267,12 +301,23 @@ def send_rows(
         .join(Order, MTDRecord.order_id == Order.id)
         .filter(who)
     )
+    order_by: dict[str, Any] = {}
     if kind == "payroll":
         query = query.filter(*_mtd_payroll_unpaid_filter())
+        matches = _search_filter(search)
+        if matches is not None:
+            query = query.filter(matches)
+        # Same newest-first clock as the Payroll board, so pages stay in order
+        # as the board shows them.
+        order_by = {
+            "sort": "newest",
+            "created_column": func.coalesce(Order.created_at, MTDRecord.created_at),
+            "created_at_of": _board_timestamp,
+        }
     else:
         query = query.filter(_open_mtd_filter())
     page, next_token = paginate_keyset_by_created(
-        query, model=MTDRecord, page_size=page_size, page_token=page_token
+        query, model=MTDRecord, page_size=page_size, page_token=page_token, **order_by
     )
     orders = {row.order.id: row.order for row in page if row.order is not None}
     return SendRowsResponse(
