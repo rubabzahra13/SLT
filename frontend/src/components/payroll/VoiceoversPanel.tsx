@@ -412,20 +412,20 @@ export function VoiceoversPanel({
       ) : (
         <>
           {showProducersPager || pagedVoiceoverGroups.length > 1 ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-brand-line/70 bg-brand-surface/50 px-4 py-3">
-              <p className="text-[12px] font-medium text-brand-ink-tertiary">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand-line/70 bg-brand-surface/50 px-3 py-1.5">
+              <p className="text-[11px] font-medium text-brand-ink-tertiary">
                 {showProducersPager
                   ? `Producers ${producersRangeStart}–${producersRangeEnd} of ${voiceoverGroups.length}`
                   : `${voiceoverGroups.length} producer${
                       voiceoverGroups.length === 1 ? "" : "s"
                     }`}
               </p>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {pagedVoiceoverGroups.length > 1 ? (
                   <button
                     type="button"
                     onClick={toggleAllProducerGroupsCollapsed}
-                    className="inline-flex h-8 items-center rounded-xl border border-brand-line/60 bg-white px-3 text-[12px] font-semibold text-brand-ink-secondary shadow-sm transition hover:border-brand-line hover:bg-brand-bg hover:text-brand-ink"
+                    className="inline-flex h-8 items-center rounded-lg border border-brand-line/60 bg-white px-3 text-[12px] font-semibold text-brand-ink-secondary shadow-sm transition hover:border-brand-line hover:bg-brand-bg hover:text-brand-ink"
                   >
                     {anyProducerGroupExpanded
                       ? "Collapse all"
@@ -433,19 +433,19 @@ export function VoiceoversPanel({
                   </button>
                 ) : null}
                 {showProducersPager ? (
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1">
                     <button
                       type="button"
                       disabled={safeProducersPage === 0}
                       onClick={() =>
                         setProducersPage((p) => Math.max(0, p - 1))
                       }
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
                       aria-label="Previous producers page"
                     >
-                      <ChevronLeft className="h-4 w-4" strokeWidth={2} />
+                      <ChevronLeft className="h-3.5 w-3.5" strokeWidth={2} />
                     </button>
-                    <span className="min-w-[4.5rem] text-center text-[12px] font-semibold tabular-nums text-brand-ink-secondary">
+                    <span className="min-w-[4rem] text-center text-[11px] font-semibold tabular-nums text-brand-ink-secondary">
                       {safeProducersPage + 1} / {producersTotalPages}
                     </span>
                     <button
@@ -456,10 +456,10 @@ export function VoiceoversPanel({
                           Math.min(producersTotalPages - 1, p + 1)
                         )
                       }
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
                       aria-label="Next producers page"
                     >
-                      <ChevronRight className="h-4 w-4" strokeWidth={2} />
+                      <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
                     </button>
                   </div>
                 ) : null}

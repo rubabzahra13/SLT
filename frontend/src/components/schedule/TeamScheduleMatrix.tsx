@@ -768,22 +768,22 @@ export function TeamScheduleMatrix({
       )}
     >
       {showProducersPager ? (
-        <div className="flex items-center justify-between gap-3 border-b border-brand-line/70 bg-brand-surface/50 px-4 py-3">
-          <p className="text-[12px] font-medium text-brand-ink-tertiary">
+        <div className="flex items-center justify-between gap-2 border-b border-brand-line/70 bg-brand-surface/50 px-3 py-1.5">
+          <p className="text-[11px] font-medium text-brand-ink-tertiary">
             Producers {producersRangeStart}–{producersRangeEnd} of{" "}
             {producerRows.length}
           </p>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             <button
               type="button"
               disabled={safeProducersPage === 0}
               onClick={() => setProducersPage((p) => Math.max(0, p - 1))}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
               aria-label="Previous producers page"
             >
-              <ChevronLeft className="h-4 w-4" strokeWidth={2} />
+              <ChevronLeft className="h-3.5 w-3.5" strokeWidth={2} />
             </button>
-            <span className="min-w-[4.5rem] text-center text-[12px] font-semibold tabular-nums text-brand-ink-secondary">
+            <span className="min-w-[4rem] text-center text-[11px] font-semibold tabular-nums text-brand-ink-secondary">
               {safeProducersPage + 1} / {producersTotalPages}
             </span>
             <button
@@ -794,10 +794,10 @@ export function TeamScheduleMatrix({
                   Math.min(producersTotalPages - 1, p + 1)
                 )
               }
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
               aria-label="Next producers page"
             >
-              <ChevronRight className="h-4 w-4" strokeWidth={2} />
+              <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
             </button>
           </div>
         </div>

@@ -132,6 +132,7 @@ const STATEMENT_PREVIEW_PAGE_SIZE = 10;
 const PRODUCERS_LIST_PAGE_SIZE = 10;
 const NO_HIDDEN_COLUMNS: readonly string[] = [];
 
+/** One compact box; Mix / VO tabs when both exist; 10 rows per page. */
 function StatementPreviewTable({
   rows,
   producerName,
@@ -141,22 +142,102 @@ function StatementPreviewTable({
   producerName: string;
   hiddenColumns: readonly string[];
 }) {
+  const sections = useMemo(() => statementSections(rows), [rows]);
+  const [activeSectionId, setActiveSectionId] = useState<"mixes" | "voiceovers">(
+    "mixes"
+  );
+
+  useEffect(() => {
+    setActiveSectionId("mixes");
+  }, [producerName]);
+
+  useEffect(() => {
+    if (sections.some((section) => section.id === activeSectionId)) return;
+    setActiveSectionId(sections[0]?.id ?? "mixes");
+  }, [sections, activeSectionId]);
+
+  const activeSection =
+    sections.find((section) => section.id === activeSectionId) ?? sections[0];
+  const showSectionSwitch = sections.length > 1;
+
+  if (!activeSection) {
+    return (
+      <div className="dashboard-panel dashboard-panel-framed overflow-hidden rounded-2xl">
+        <div className="flex flex-col items-center justify-center gap-2 px-4 py-8 text-center">
+          <User className="h-7 w-7 text-brand-ink-tertiary/40" />
+          <p className="text-[13px] font-semibold text-brand-ink">
+            No completed mixes or voiceovers for this producer.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const columns =
+    activeSection.id === "mixes"
+      ? visibleStatementColumns(hiddenColumns)
+      : activeSection.columns;
+
   return (
-    <>
-      {statementSections(rows).map((section) => (
-        <StatementSectionTable
-          key={section.id}
-          section={section}
-          producerName={producerName}
-          // The column menu covers mix orders; voiceovers always show all six.
-          columns={
-            section.id === "mixes"
-              ? visibleStatementColumns(hiddenColumns)
-              : section.columns
-          }
-        />
-      ))}
-    </>
+    <div className="dashboard-panel dashboard-panel-framed overflow-hidden rounded-2xl">
+      {showSectionSwitch ? (
+        <div className="flex items-center gap-1 border-b border-brand-line/70 bg-brand-surface/90 px-2 py-1.5">
+          {sections.map((section) => {
+            const selected = section.id === activeSection.id;
+            const isVoiceovers = section.id === "voiceovers";
+            return (
+              <button
+                key={section.id}
+                type="button"
+                onClick={() => setActiveSectionId(section.id)}
+                className={clsx(
+                  "inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold transition",
+                  selected
+                    ? isVoiceovers
+                      ? "bg-brand-blue/15 text-brand-blue ring-1 ring-inset ring-brand-blue/25"
+                      : "bg-brand-orange-soft/70 text-brand-orange ring-1 ring-inset ring-brand-orange/30"
+                    : "text-brand-ink-secondary hover:bg-brand-bg hover:text-brand-ink"
+                )}
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" strokeWidth={2} />
+                {section.title}
+              </button>
+            );
+          })}
+          <span className="ml-auto pr-1 text-[10px] font-medium text-brand-ink-tertiary">
+            Matching Excel sheet
+          </span>
+        </div>
+      ) : (
+        <div
+          className={clsx(
+            "flex items-center gap-1.5 border-b border-brand-line/70 px-3 py-1.5",
+            activeSection.id === "voiceovers"
+              ? "bg-brand-blue/8"
+              : "bg-brand-surface/90"
+          )}
+        >
+          <FileSpreadsheet
+            className={clsx(
+              "h-3.5 w-3.5",
+              activeSection.id === "voiceovers"
+                ? "text-brand-blue"
+                : "text-brand-orange"
+            )}
+          />
+          <h4 className="text-[12px] font-bold tracking-wide text-brand-ink">
+            {activeSection.title} · Matching Excel sheet
+          </h4>
+        </div>
+      )}
+
+      <StatementSectionTable
+        key={`${producerName}-${activeSection.id}`}
+        section={activeSection}
+        columns={columns}
+        producerName={producerName}
+      />
+    </div>
   );
 }
 
@@ -170,7 +251,6 @@ function StatementSectionTable({
   producerName: string;
 }) {
   const rows = section.rows;
-
   const [page, setPage] = useState(0);
   const totalPages = Math.max(
     1,
@@ -180,7 +260,7 @@ function StatementSectionTable({
 
   useEffect(() => {
     setPage(0);
-  }, [producerName, rows.length]);
+  }, [producerName, rows.length, section.id]);
 
   const pageRows = useMemo(() => {
     const start = safePage * STATEMENT_PREVIEW_PAGE_SIZE;
@@ -196,14 +276,7 @@ function StatementSectionTable({
   const showPager = rows.length > STATEMENT_PREVIEW_PAGE_SIZE;
 
   return (
-    <div className="dashboard-panel dashboard-panel-framed overflow-hidden rounded-2xl">
-      <div className="flex items-center gap-2 border-b border-brand-line/70 bg-brand-surface/90 px-4 py-3">
-        <FileSpreadsheet className="h-4 w-4 text-brand-orange" />
-        <h4 className="text-[13px] font-bold tracking-wide text-brand-ink">
-          {section.title} · Matching Excel sheet
-        </h4>
-      </div>
-
+    <>
       <div className="overflow-x-auto scrollbar-hide">
         <table
           className={`w-full border-collapse text-left ${
@@ -212,11 +285,10 @@ function StatementSectionTable({
         >
           <thead>
             <tr className="table-header-row border-b border-brand-line/70 bg-brand-bg/80">
-              
               {columns.map((col) => (
                 <th
                   key={col.key}
-                  className="table-header-cell whitespace-nowrap px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-brand-ink-secondary"
+                  className="table-header-cell whitespace-nowrap px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-brand-ink-secondary"
                 >
                   {col.label}
                 </th>
@@ -228,12 +300,12 @@ function StatementSectionTable({
               <tr>
                 <td
                   colSpan={Math.max(columns.length, 1)}
-                  className="px-6 py-12 text-center text-brand-ink-secondary"
+                  className="px-4 py-8 text-center text-brand-ink-secondary"
                 >
                   <div className="flex flex-col items-center justify-center gap-2">
-                    <User className="h-8 w-8 text-brand-ink-tertiary/40" />
-                    <p className="text-[14px] font-semibold text-brand-ink">
-                      No completed mixes or voiceovers for this producer.
+                    <User className="h-7 w-7 text-brand-ink-tertiary/40" />
+                    <p className="text-[13px] font-semibold text-brand-ink">
+                      No rows in this sheet.
                     </p>
                   </div>
                 </td>
@@ -246,7 +318,6 @@ function StatementSectionTable({
                     key={section.rowIds[start + idx] || start + idx}
                     className="transition-colors hover:bg-brand-orange-soft/20"
                   >
-                    
                     {columns.map((col) => {
                       const val = row[col.key] ?? "";
                       const isTotalCol =
@@ -256,7 +327,7 @@ function StatementSectionTable({
                       return (
                         <td
                           key={col.key}
-                          className={`whitespace-nowrap px-3 py-2.5 text-[12px] ${
+                          className={`whitespace-nowrap px-2.5 py-1.5 text-[12px] leading-snug ${
                             isTotalCol
                               ? "font-bold tabular-nums text-brand-success"
                               : isProgramCol
@@ -277,21 +348,21 @@ function StatementSectionTable({
       </div>
 
       {showPager ? (
-        <div className="flex items-center justify-between gap-3 border-t border-brand-line/70 bg-brand-surface/50 px-4 py-3">
-          <p className="text-[12px] font-medium text-brand-ink-tertiary">
+        <div className="flex items-center justify-between gap-3 border-t border-brand-line/70 bg-brand-surface/50 px-3 py-2">
+          <p className="text-[11px] font-medium text-brand-ink-tertiary">
             {rangeStart}–{rangeEnd} of {rows.length}
           </p>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             <button
               type="button"
               disabled={safePage === 0}
               onClick={() => setPage((p) => Math.max(0, p - 1))}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
               aria-label="Previous page"
             >
-              <ChevronLeft className="h-4 w-4" strokeWidth={2} />
+              <ChevronLeft className="h-3.5 w-3.5" strokeWidth={2} />
             </button>
-            <span className="min-w-[4.5rem] text-center text-[12px] font-semibold tabular-nums text-brand-ink-secondary">
+            <span className="min-w-[4rem] text-center text-[11px] font-semibold tabular-nums text-brand-ink-secondary">
               {safePage + 1} / {totalPages}
             </span>
             <button
@@ -300,15 +371,15 @@ function StatementSectionTable({
               onClick={() =>
                 setPage((p) => Math.min(totalPages - 1, p + 1))
               }
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
               aria-label="Next page"
             >
-              <ChevronRight className="h-4 w-4" strokeWidth={2} />
+              <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
             </button>
           </div>
         </div>
       ) : null}
-    </div>
+    </>
   );
 }
 
@@ -952,38 +1023,38 @@ export function ProducerStatementPreview({
         {embedded && sendLayout === "together" ? (
           <>
             {showProducersPager || pagedProducerSummaries.length > 1 ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-brand-line/70 bg-brand-surface/50 px-4 py-3">
-                <p className="text-[12px] font-medium text-brand-ink-tertiary">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand-line/70 bg-brand-surface/50 px-3 py-1.5">
+                <p className="text-[11px] font-medium text-brand-ink-tertiary">
                   {showProducersPager
                     ? `Producers ${producersRangeStart}–${producersRangeEnd} of ${activeProducerSummaries.length}`
                     : `${activeProducerSummaries.length} producer${
                         activeProducerSummaries.length === 1 ? "" : "s"
                       }`}
                 </p>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {pagedProducerSummaries.length > 1 ? (
                     <button
                       type="button"
                       onClick={toggleAllProducersCollapsed}
-                      className="inline-flex h-8 items-center rounded-xl border border-brand-line/60 bg-white px-3 text-[12px] font-semibold text-brand-ink-secondary shadow-sm transition hover:border-brand-line hover:bg-brand-bg hover:text-brand-ink"
+                      className="inline-flex h-8 items-center rounded-lg border border-brand-line/60 bg-white px-3 text-[12px] font-semibold text-brand-ink-secondary shadow-sm transition hover:border-brand-line hover:bg-brand-bg hover:text-brand-ink"
                     >
                       {anyProducerExpanded ? "Collapse all" : "Expand all"}
                     </button>
                   ) : null}
                   {showProducersPager ? (
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
                         disabled={safeProducersPage === 0}
                         onClick={() =>
                           setProducersPage((p) => Math.max(0, p - 1))
                         }
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
                         aria-label="Previous producers page"
                       >
-                        <ChevronLeft className="h-4 w-4" strokeWidth={2} />
+                        <ChevronLeft className="h-3.5 w-3.5" strokeWidth={2} />
                       </button>
-                      <span className="min-w-[4.5rem] text-center text-[12px] font-semibold tabular-nums text-brand-ink-secondary">
+                      <span className="min-w-[4rem] text-center text-[11px] font-semibold tabular-nums text-brand-ink-secondary">
                         {safeProducersPage + 1} / {producersTotalPages}
                       </span>
                       <button
@@ -994,10 +1065,10 @@ export function ProducerStatementPreview({
                             Math.min(producersTotalPages - 1, p + 1)
                           )
                         }
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-brand-ink-secondary transition hover:bg-brand-bg hover:text-brand-ink disabled:opacity-30"
                         aria-label="Next producers page"
                       >
-                        <ChevronRight className="h-4 w-4" strokeWidth={2} />
+                        <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
                       </button>
                     </div>
                   ) : null}
@@ -1080,7 +1151,7 @@ export function ProducerStatementPreview({
                   />
                 </button>
                 {!isCollapsed ? (
-                  <div className="border-t border-brand-line/60 px-3 pb-3">
+                  <div className="border-t border-brand-line/60 px-2.5 pb-2.5 pt-2">
                     {ready(name) ? (
                       <StatementPreviewTable
                         hiddenColumns={hiddenColumns}
@@ -1091,7 +1162,7 @@ export function ProducerStatementPreview({
                       <ProducerRowsLoading />
                     )}
                     {onSendToProducer ? (
-                      <div className="mt-3 flex items-center justify-end gap-2">
+                      <div className="mt-2 flex items-center justify-end gap-2">
                         <StatementSendStatusChip status={sendChipStatus} sentAt={sentAt} />
                         <button
                           type="button"

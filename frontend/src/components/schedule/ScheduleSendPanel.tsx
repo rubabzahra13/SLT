@@ -706,53 +706,25 @@ export function ScheduleSendPanel({
     <>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {canExport ? (
-          <div className="mb-4 shrink-0 space-y-3 border-b border-brand-line/60 pb-4">
-            <div className="min-w-0 space-y-1.5">
-              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-brand-ink-tertiary">
-                Results for {sendPeriodModeLabel(sendPeriod.mode)} only
-              </p>
-              <h2 className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[15px] font-semibold tracking-[-0.01em] text-brand-ink">
-                <span className="text-[12px] font-semibold uppercase tracking-[0.06em] text-brand-ink-tertiary">
-                  {sendPeriodModeLabel(sendPeriod.mode)}
-                </span>
-                <span>{periodRangeLabel}</span>
-              </h2>
-              <p className="text-[12px] leading-relaxed text-brand-ink-secondary">
-                Showing ongoing mixes that overlap this continuous date range.
-                {!viewingAll && activeProducerName ? (
-                  <>
-                    {" "}
-                    Viewing{" "}
-                    <span className="font-semibold text-brand-ink">
-                      {activeProducerName}
-                    </span>
-                    .
-                  </>
-                ) : null}
-              </p>
-            </div>
-
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-              <p className="min-w-0 text-[12px] leading-relaxed text-brand-ink-secondary">
-                <span className="font-semibold tabular-nums text-brand-orange">
-                  {onScheduleCount}
-                </span>{" "}
-                of{" "}
-                <span className="font-semibold tabular-nums text-brand-ink">
-                  {categoryEditorCount}
-                </span>{" "}
-                {categoryLabel
-                  ? `${categoryLabel} producers`
-                  : "producers"}{" "}
-                have mixes in this period.
-              </p>
-
-              <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <div className="mb-3 shrink-0 space-y-2 border-b border-brand-line/60 pb-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+              <div className="min-w-0">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-brand-ink-tertiary">
+                  Results for {sendPeriodModeLabel(sendPeriod.mode)} only
+                </p>
+                <h2 className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5 text-[13px] font-semibold tracking-[-0.01em] text-brand-ink">
+                  <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-brand-ink-tertiary">
+                    {sendPeriodModeLabel(sendPeriod.mode)}
+                  </span>
+                  <span>{periodRangeLabel}</span>
+                </h2>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   onClick={handleDownload}
                   disabled={isDownloading || isSending || targetCount === 0}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-brand-line/80 bg-white px-3.5 text-[12px] font-semibold text-brand-ink transition hover:border-brand-orange/35 hover:text-brand-orange active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-brand-line/80 bg-white px-3 text-[11px] font-semibold text-brand-ink transition hover:border-brand-orange/35 hover:text-brand-orange active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {isDownloading ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-orange" strokeWidth={2} />
@@ -774,7 +746,7 @@ export function ScheduleSendPanel({
                   }
                   title={sendDisabledReason}
                   className={clsx(
-                    "inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-[12px] font-semibold transition active:scale-[0.98]",
+                    "inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[11px] font-semibold transition active:scale-[0.98]",
                     canSend
                       ? "bg-brand-signature text-white hover:bg-brand-signature/90"
                       : "cursor-not-allowed bg-brand-signature/45 text-white/90"
@@ -797,6 +769,28 @@ export function ScheduleSendPanel({
                 </button>
               </div>
             </div>
+
+            <p className="text-[11px] leading-snug text-brand-ink-secondary">
+              <span className="font-semibold tabular-nums text-brand-orange">
+                {onScheduleCount}
+              </span>{" "}
+              of{" "}
+              <span className="font-semibold tabular-nums text-brand-ink">
+                {categoryEditorCount}
+              </span>{" "}
+              {categoryLabel ? `${categoryLabel} producers` : "producers"} have
+              mixes in this period
+              {!viewingAll && activeProducerName ? (
+                <>
+                  {" "}
+                  · Viewing{" "}
+                  <span className="font-semibold text-brand-ink">
+                    {activeProducerName}
+                  </span>
+                </>
+              ) : null}
+              .
+            </p>
 
             {!loadingGmail && !gmailConnected ? (
               <div className="flex items-start gap-2 text-[11px] leading-relaxed text-brand-ink-secondary">
