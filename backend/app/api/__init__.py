@@ -11,6 +11,7 @@ from app.api.discount_codes import router as discount_codes_router
 from app.api.pricing import router as pricing_router
 from app.api.gmail import router as gmail_router
 from app.api.statement_files import router as statement_files_router
+from app.api.send_data import router as send_data_router
 from app.api.statement_prebuild import router as statement_prebuild_router
 from app.api.payroll_addons import router as payroll_addons_router
 from app.api.studio_settings import router as studio_settings_router
@@ -45,6 +46,7 @@ api_router.include_router(pricing_rules_router, prefix="/api", tags=["pricing_ru
 api_router.include_router(music_affiliates_router, prefix="/api", tags=["music_affiliates"])
 api_router.include_router(gmail_router, prefix="/api", tags=["gmail"])
 api_router.include_router(statement_files_router, prefix="/api", tags=["statement_files"])
+api_router.include_router(send_data_router, prefix="/api", tags=["send"])
 api_router.include_router(statement_prebuild_router, prefix="/api", tags=["statement_prebuild"])
 api_router.include_router(payroll_addons_router, prefix="/api", tags=["payroll_addons"])
 api_router.include_router(studio_settings_router, prefix="/api", tags=["studio_settings"])

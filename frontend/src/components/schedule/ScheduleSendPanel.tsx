@@ -58,6 +58,15 @@ type ScheduleSendPanelProps = {
   sendPeriod: ScheduleSendPeriodSelection;
   sortBy?: MTDSortBy;
   hiddenColumns?: readonly string[];
+  /**
+   * Rows load one producer at a time. When set, `mtdRecords` / `allOrders`
+   * hold only producers loaded so far; downloads and sends load what they need.
+   */
+  loadProducer?: (name: string) => Promise<{ records: MTDRecord[]; orders: Order[] }>;
+  requestProducers?: (names: readonly string[]) => void;
+  isProducerReady?: (name: string) => boolean;
+  /** Approximate row counts per producer, shown until their rows load. */
+  producerCounts?: Map<string, number>;
 };
 
 type SendFeedback = {
@@ -116,6 +125,10 @@ export function ScheduleSendPanel({
   sendPeriod,
   sortBy = "newest",
   hiddenColumns,
+  loadProducer,
+  requestProducers,
+  isProducerReady,
+  producerCounts,
 }: ScheduleSendPanelProps) {
   const filterPeriod = sendPeriod.range;
   const { token, isViewOnly } = useAuth();
@@ -169,7 +182,8 @@ export function ScheduleSendPanel({
 
   // Tiny scopes build every producer up front; larger Send stays on-demand
   // so Fluid CPU does not rebuild N schedules before the user expands a card.
-  const buildEagerly = shouldBuildStatementRowsEagerly(producerNames.length);
+  const buildEagerly =
+    !loadProducer && shouldBuildStatementRowsEagerly(producerNames.length);
 
   const rowsByProducer = useMemo(() => {
     const map = new Map<string, ProducerFacingScheduleRow[]>();
@@ -224,6 +238,22 @@ export function ScheduleSendPanel({
     ]
   );
 
+  /** Every row of one producer, loading them first when needed. */
+  const fetchRowsForProducer = useCallback(
+    async (name: string): Promise<ProducerFacingScheduleRow[]> => {
+      if (!loadProducer) return getRowsForProducer(name);
+      const data = await loadProducer(name);
+      return getProducerFacingScheduleRows(
+        data.records,
+        data.orders,
+        producers,
+        name,
+        filterPeriod
+      );
+    },
+    [loadProducer, getRowsForProducer, producers, filterPeriod]
+  );
+
   // Parent already scoped names to the period; deferral skips N× row builds.
   const scopedProducerNames = useMemo(() => {
     if (!buildEagerly) {
@@ -273,8 +303,13 @@ export function ScheduleSendPanel({
       const producer = resolveSendProducer(producerName, producers);
       if (!producer) return [];
 
-      const rows = leanPreview ? [] : getRowsForProducer(producerName);
-      const mixCount = leanPreview ? 0 : rows.length;
+      const ready = !isProducerReady || isProducerReady(producerName);
+      const rows = leanPreview || !ready ? [] : getRowsForProducer(producerName);
+      const mixCount = ready
+        ? leanPreview
+          ? 0
+          : rows.length
+        : producerCounts?.get(producerName) ?? 0;
       const draft = buildScheduleMailDraft(
         producer,
         mixCount,
@@ -298,6 +333,8 @@ export function ScheduleSendPanel({
     getRowsForProducer,
     buildEagerly,
     mailModalOpen,
+    isProducerReady,
+    producerCounts,
     categoryLabel,
     emailTemplates.producer_schedule,
   ]);
@@ -326,6 +363,11 @@ export function ScheduleSendPanel({
       if (item.rows.length > 0 && item.mixCount > 0) return item;
       const producer = resolveSendProducer(item.producerName, producers);
       if (!producer) return item;
+      if (isProducerReady && !isProducerReady(item.producerName)) {
+        // Shown once loaded: the new rows refresh the preview items.
+        requestProducers?.([item.producerName]);
+        return item;
+      }
       const rows = getRowsForProducer(item.producerName);
       return {
         ...item,
@@ -342,6 +384,8 @@ export function ScheduleSendPanel({
     [
       producers,
       getRowsForProducer,
+      isProducerReady,
+      requestProducers,
       categoryLabel,
       emailTemplates.producer_schedule,
     ]
@@ -362,7 +406,7 @@ export function ScheduleSendPanel({
         // Stagger so bulk download does not freeze the tab.
         for (let i = 0; i < targets.length; i += 1) {
           const targetName = targets[i];
-          const rows = getRowsForProducer(targetName);
+          const rows = await fetchRowsForProducer(targetName);
           triggerExcelDownload(
             datedExcelFilename(`Schedule_${targetName.replace(/\s+/g, "_")}`),
             generateScheduleExcelAttachment(rows, {
@@ -379,7 +423,7 @@ export function ScheduleSendPanel({
         setIsDownloading(false);
       }
     },
-    [getRowsForProducer]
+    [fetchRowsForProducer]
   );
 
   const handleDownload = useCallback(() => {
@@ -425,7 +469,7 @@ export function ScheduleSendPanel({
         );
       }
 
-      const rows = getRowsForProducer(producerName);
+      const rows = await fetchRowsForProducer(producerName);
       const mixCount = rows.length;
       const draft = buildScheduleMailDraft(
         producer,
@@ -481,7 +525,7 @@ export function ScheduleSendPanel({
     },
     [
       producers,
-      getRowsForProducer,
+      fetchRowsForProducer,
       categoryLabel,
       token,
       emailTemplates.producer_schedule,
@@ -753,6 +797,8 @@ export function ScheduleSendPanel({
           {canExport ? (
             <ProducerSchedulePreview
               hiddenColumns={hiddenColumns}
+              isProducerReady={isProducerReady}
+              requestProducers={requestProducers}
               embedded
               sendLayout={sendLayout}
               selectedProducer={viewingAll ? "all" : selectedSendEditor}

@@ -29,7 +29,7 @@ import { MTDPageToolbar } from "@/components/mtd/MTDPageToolbar";
 import { OrderFormFilters } from "@/components/orders/OrderFormFilters";
 import { PayrollSendPanel } from "@/components/payroll/PayrollSendPanel";
 import { PayrollSendToolbar } from "@/components/payroll/PayrollSendToolbar";
-import { useStatementData } from "@/hooks/useStatementData";
+import { useSendProducerData } from "@/hooks/useSendProducerData";
 import {
   readStatementHiddenColumns,
   writeStatementHiddenColumns,
@@ -1638,25 +1638,27 @@ export default function PayrollPage() {
   ]);
 
   // Send: unpaid board mixes + VOs, clipped to confirmed period ranges (union).
-  const {
-    data: statementData,
-    error: statementError,
-    retry: retryStatementData,
-  } = useStatementData(pageTab === "send");
+  // Producer list first; each producer's rows load when opened or sent.
+  const sendData = useSendProducerData(
+    "payroll",
+    pageTab === "send" && sendPeriod ? sendPeriod.ranges : null
+  );
+  const statementError = sendData.error;
+  const retryStatementData = sendData.retry;
   const sendPayrollRecords = useMemo(
     () =>
-      (statementData?.records ?? [])
+      sendData.records
         .filter((r) => !r.paidAt && !optimisticPaidIds.has(r.id))
         .sort((a, b) =>
           (b.completedAt ?? "").localeCompare(a.completedAt ?? "")
         ),
-    [statementData, optimisticPaidIds]
+    [sendData.records, optimisticPaidIds]
   );
   const sendOrders = useMemo(() => {
     const byId = new Map(allOrders.map((o) => [o.id, o]));
-    for (const order of statementData?.orders ?? []) byId.set(order.id, order);
+    for (const order of sendData.orders) byId.set(order.id, order);
     return [...byId.values()];
-  }, [allOrders, statementData]);
+  }, [allOrders, sendData.orders]);
   const sendOrderById = useMemo(() => {
     const map = new Map<string, (typeof allOrders)[number]>();
     for (const order of sendOrders) {
@@ -1676,9 +1678,12 @@ export default function PayrollPage() {
   }, [user?.id]);
 
   const sendProducerNames = useMemo(() => {
-    if (!sendPeriod?.ranges?.length) return [];
-    return getPayrollSendProducerNames(
-      sendPayrollRecords,
+    if (!sendPeriod?.ranges?.length || !sendData.summaries) return [];
+    // Mix producers come from the server list; voiceover-only producers
+    // from the voiceovers already in memory.
+    const names = new Set(sendData.summaries.map((s) => s.name));
+    for (const name of getPayrollSendProducerNames(
+      [],
       sendOrderById,
       producers,
       null,
@@ -1686,15 +1691,19 @@ export default function PayrollPage() {
       "all",
       sendPeriod.ranges,
       sendPayrollAddons,
-      sendPayrollRecords
-    );
+      []
+    )) {
+      names.add(name);
+    }
+    return [...names].sort();
   }, [
     sendPeriod,
-    sendPayrollRecords,
+    sendData.summaries,
     sendOrderById,
     producers,
     sendPayrollAddons,
   ]);
+
 
   // Names already come from period-scoped mixes/VO — do not rebuild every
   // producer statement here (1-year Send would OOM on large boards).
@@ -2878,7 +2887,7 @@ export default function PayrollPage() {
             onAdd={addPayrollAddon}
             onDelete={handleDeleteAddon}
           />
-        ) : sendPeriod && !statementData ? (
+        ) : sendPeriod && !sendData.summaries ? (
           <div className="py-12 text-center text-[13px] text-brand-ink-secondary">
             {statementError ? (
               <>
@@ -2907,6 +2916,10 @@ export default function PayrollPage() {
             payrollAddons={sendPayrollAddons}
             sortBy={sendSortBy}
             hiddenColumns={hiddenStatementColumns}
+            loadProducer={sendData.loadProducer}
+            requestProducers={sendData.requestProducers}
+            isProducerReady={sendData.isReady}
+            producerCounts={sendData.counts}
           />
         ) : null}
       </div>

@@ -35,7 +35,6 @@ from app.lib.csv_export import (
 )
 from app.lib.pagination import page_token_query, paginate_keyset_by_created
 from app.lib.producer_assignment import (
-    canonical_producer_assignment_key,
     normalize_producer_key,
     resolve_producer_by_assignment_key,
 )
@@ -151,13 +150,13 @@ def _mtd_board_query(
     if raw_assigned and raw_assigned.lower() not in ("all", "all producers"):
         producer = resolve_producer_by_assignment_key(db, raw_assigned)
         if producer is not None:
-            key_norm = normalize_producer_key(
-                canonical_producer_assignment_key(producer)
-            )
-            name_norm = normalize_producer_key(producer.name)
-            initials_norm = normalize_producer_key(producer.initials)
+            # Exact initials / name: legacy-code normalizing made "Griffin"
+            # (G) also match "Griffin Poole" (GP) rows.
             clauses = [Order.assigned_producer_id == producer.id]
-            for candidate in (key_norm, name_norm, initials_norm):
+            for candidate in (
+                (producer.initials or "").strip().upper(),
+                (producer.name or "").strip().upper(),
+            ):
                 if candidate:
                     clauses.append(func.upper(Order.assigned_producer) == candidate)
             query = query.filter(or_(*clauses))

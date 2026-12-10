@@ -340,8 +340,23 @@ export function findProducerByAssignmentKey(
   producers: Producer[]
 ): Producer | undefined {
   if (!key?.trim()) return undefined;
+  // Exact id / initials / full name first. Legacy codes map "G" to "GP", which
+  // filed Griffin Poole's mixes under a producer whose initials really are G.
+  const exact = key.trim().toUpperCase();
+  const exactMatch = producers.find(
+    (producer) =>
+      producer.id.toUpperCase() === exact ||
+      (producer.initials || "").trim().toUpperCase() === exact ||
+      producer.name.trim().toUpperCase() === exact
+  );
+  if (exactMatch) return exactMatch;
   const normalized = normalizeProducerKey(key);
   if (!normalized) return undefined;
+  // A legacy code ("GRIF" -> "GP") goes to whoever really has those initials.
+  const byCode = producers.find(
+    (producer) => (producer.initials || "").trim().toUpperCase() === normalized
+  );
+  if (byCode) return byCode;
 
   // Prefer a real roster match first. Initials like "FA" are also the
   // reserved "First available" request code: without this order, a producer

@@ -110,19 +110,24 @@ def resolve_producer_by_assignment_key(db: Session, key: str | None) -> Producer
     if not key or not key.strip():
         return None
 
+    exact = key.strip().upper()
+    roster = _roster_rows(db)
+    # Exact id / initials / full name first: legacy codes ("G" -> "GP") must
+    # never send one producer's mixes to another who really has those initials.
+    for row in roster:
+        if exact in (row.id.upper(), row.initials, row.name):
+            return db.get(Producer, row.id)
+
     normalized = normalize_producer_key(key)
 
     # Roster match wins over reserved request codes ("FA" = First available).
     # A producer whose initials are FA must still resolve for assignment.
     matched_id: str | None = None
-    for row in _roster_rows(db):
+    for row in roster:
         if row.id.upper() == normalized:
             matched_id = row.id
             break
         if row.initials == normalized:
-            matched_id = row.id
-            break
-        if normalize_producer_key(row.initials) == normalized:
             matched_id = row.id
             break
         if row.name == normalized:

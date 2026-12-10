@@ -75,6 +75,17 @@ export function buildScheduleMailDraft(
   };
 }
 
+/**
+ * Rows written into the email body. The attachment always has every row; a
+ * full body for a producer with thousands of mixes would exceed the size limit.
+ */
+export const SCHEDULE_MAIL_ROW_CAP = 50;
+
+function moreRowsNote(total: number): string {
+  const more = total - SCHEDULE_MAIL_ROW_CAP;
+  return `…and ${more} more mix${more === 1 ? "" : "es"} in the attached file (${total} in total).`;
+}
+
 export function renderScheduleRowsPlainText(
   rows: ProducerFacingScheduleRow[]
 ): string {
@@ -82,7 +93,8 @@ export function renderScheduleRowsPlainText(
     return "No ongoing scheduled mixes.";
   }
 
-  return rows
+  const shown = rows
+    .slice(0, SCHEDULE_MAIL_ROW_CAP)
     .map((row, index) => {
       const fields = PRODUCER_SCHEDULE_COLUMNS.map(
         (column) => `${column.label}: ${scheduleCellText(row, column.key)}`
@@ -90,6 +102,9 @@ export function renderScheduleRowsPlainText(
       return [`Mix ${index + 1}`, ...fields].join("\n");
     })
     .join("\n\n");
+  return rows.length > SCHEDULE_MAIL_ROW_CAP
+    ? `${shown}\n\n${moreRowsNote(rows.length)}`
+    : shown;
 }
 
 export function renderScheduleMailPlainText(
@@ -119,6 +134,7 @@ function renderScheduleRowsHtmlTable(rows: ProducerFacingScheduleRow[]): string 
     rows.length === 0
       ? `<tr><td colspan="${PRODUCER_SCHEDULE_COLUMNS.length}" style="padding:16px 12px;border:1px solid rgba(15,30,45,0.08);font-size:13px;color:rgba(15,20,25,0.45);text-align:center;">No ongoing scheduled mixes.</td></tr>`
       : rows
+          .slice(0, SCHEDULE_MAIL_ROW_CAP)
           .map((row, index) => {
             const cells = PRODUCER_SCHEDULE_COLUMNS.map((column) => {
               const value = scheduleCellText(row, column.key);
@@ -136,7 +152,11 @@ function renderScheduleRowsHtmlTable(rows: ProducerFacingScheduleRow[]): string 
       <thead><tr>${headerCells}</tr></thead>
       <tbody>${bodyRows}</tbody>
     </table>
-  </div>`;
+  </div>${
+    rows.length > SCHEDULE_MAIL_ROW_CAP
+      ? `<p style="margin:-12px 0 24px;font-size:12px;color:rgba(15,20,25,0.55);">${escapeHtml(moreRowsNote(rows.length))}</p>`
+      : ""
+  }`;
 }
 
 /** Modern HTML body for Gmail: includes an Excel-style schedule table. */

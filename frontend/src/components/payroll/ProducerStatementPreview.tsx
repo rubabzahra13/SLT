@@ -77,7 +77,19 @@ type ProducerStatementPreviewProps = {
   deferRows?: boolean;
   /** Columns hidden on screen. Files and emails ignore this. */
   hiddenColumns?: readonly string[];
+  /** Rows load per producer: false until this producer's rows are in. */
+  isProducerReady?: (name: string) => boolean;
+  /** Ask the page to load these producers' rows. */
+  requestProducers?: (names: readonly string[]) => void;
 };
+
+function ProducerRowsLoading() {
+  return (
+    <p className="px-1 py-6 text-center text-[12px] text-brand-ink-tertiary">
+      Loading statement…
+    </p>
+  );
+}
 
 
 function formatMixAndVoSummary(mixCount: number, voCount: number): string {
@@ -329,7 +341,13 @@ export function ProducerStatementPreview({
   sortBy = "newest",
   deferRows = false,
   hiddenColumns = NO_HIDDEN_COLUMNS,
+  isProducerReady,
+  requestProducers,
 }: ProducerStatementPreviewProps) {
+  const ready = useCallback(
+    (name: string) => !isProducerReady || isProducerReady(name),
+    [isProducerReady]
+  );
   const { user } = useAuth();
   const sentEpoch = useSyncExternalStore(
     subscribePayrollStatementSent,
@@ -522,6 +540,10 @@ export function ProducerStatementPreview({
   const loadRowsForNames = useCallback(
     (names: string[], opts?: { replace?: boolean; capCache?: boolean }) => {
       if (!deferRows || names.length === 0) return;
+      const waiting = names.filter((name) => !ready(name));
+      if (waiting.length > 0) requestProducers?.(waiting);
+      // Rows not in yet are built when they land (this runs again then).
+      names = names.filter((name) => ready(name));
       const replace = opts?.replace === true;
       const capCache = opts?.capCache === true;
       setLoadedRowsByName((prev) => {
@@ -541,7 +563,7 @@ export function ProducerStatementPreview({
         return changed ? next : prev;
       });
     },
-    [deferRows, buildRowsFor]
+    [deferRows, buildRowsFor, ready, requestProducers]
   );
 
   const ensureRowsLoaded = useCallback(
@@ -967,7 +989,9 @@ export function ProducerStatementPreview({
                       </div>
                       <p className="text-[12px] text-brand-ink-secondary">
                         {deferred
-                          ? "Expand to load statement"
+                          ? isCollapsed
+                            ? "Expand to load statement"
+                            : "Loading statement…"
                           : formatMixAndVoSummary(mixCount, voiceoverCount)}
                       </p>
                     </div>
@@ -983,11 +1007,15 @@ export function ProducerStatementPreview({
                 </button>
                 {!isCollapsed ? (
                   <div className="border-t border-brand-line/60 px-3 pb-3">
-                    <StatementPreviewTable
-                      hiddenColumns={hiddenColumns}
-                      rows={rows}
-                      producerName={name}
-                    />
+                    {ready(name) ? (
+                      <StatementPreviewTable
+                        hiddenColumns={hiddenColumns}
+                        rows={rows}
+                        producerName={name}
+                      />
+                    ) : (
+                      <ProducerRowsLoading />
+                    )}
                     {onSendToProducer ? (
                       <div className="mt-3 flex items-center justify-end gap-2">
                         <StatementSendStatusChip status={sendChipStatus} sentAt={sentAt} />
@@ -1054,11 +1082,15 @@ export function ProducerStatementPreview({
                 </div>
               </div>
             </div>
-            <StatementPreviewTable
-                      hiddenColumns={hiddenColumns}
-              rows={currentRows}
-              producerName={currentProducerToView}
-            />
+            {ready(currentProducerToView) ? (
+              <StatementPreviewTable
+                hiddenColumns={hiddenColumns}
+                rows={currentRows}
+                producerName={currentProducerToView}
+              />
+            ) : (
+              <ProducerRowsLoading />
+            )}
             {embedded && onSendToProducer && currentProducerToView ? (
               <div className="flex items-center justify-end gap-2">
                 {/* sentEpoch: re-read localStorage after a successful send */}

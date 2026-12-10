@@ -79,6 +79,15 @@ type PayrollSendPanelProps = {
   sortBy?: MTDSortBy;
   /** Columns hidden on screen only. */
   hiddenColumns?: readonly string[];
+  /**
+   * Rows load one producer at a time. When set, `payrollRecords` holds only
+   * the producers loaded so far; downloads and sends load what they need.
+   */
+  loadProducer?: (name: string) => Promise<{ records: MTDRecord[]; orders: Order[] }>;
+  requestProducers?: (names: readonly string[]) => void;
+  isProducerReady?: (name: string) => boolean;
+  /** Approximate row counts per producer, shown until their rows load. */
+  producerCounts?: Map<string, number>;
 };
 
 type SendFeedback = {
@@ -153,6 +162,10 @@ export function PayrollSendPanel({
   payrollAddons = [],
   sortBy = "newest",
   hiddenColumns,
+  loadProducer,
+  requestProducers,
+  isProducerReady,
+  producerCounts,
 }: PayrollSendPanelProps) {
   const { token, isViewOnly, user } = useAuth();
   const { emailTemplates } = useAppEmailTemplates();
@@ -232,7 +245,8 @@ export function PayrollSendPanel({
   }, [allOrders]);
 
   // 2-week boards can still be large — defer past a small producer count.
-  const buildEagerly = shouldBuildStatementRowsEagerly(producerNames.length);
+  const buildEagerly =
+    !loadProducer && shouldBuildStatementRowsEagerly(producerNames.length);
 
   // Eager map only for small periods — 1-year / many producers build on demand.
   const rowsByProducer = useMemo(() => {
@@ -306,6 +320,23 @@ export function PayrollSendPanel({
     ]
   );
 
+  /** Every row of one producer, loading them first when needed. */
+  const fetchRowsForProducer = useCallback(
+    async (name: string): Promise<ProducerFacingPayrollRow[]> => {
+      if (!loadProducer) return getRowsForProducer(name);
+      const data = await loadProducer(name);
+      return getProducerFacingPayrollRows(
+        data.records,
+        data.orders,
+        producers,
+        name,
+        filterPeriods,
+        payrollAddons
+      );
+    },
+    [loadProducer, getRowsForProducer, producers, filterPeriods, payrollAddons]
+  );
+
   const scopedProducerNames = useMemo(() => {
     if (!buildEagerly) {
       // Parent already scoped to period mixes/VO — skip N× row builds for filter.
@@ -349,8 +380,13 @@ export function PayrollSendPanel({
       const producer = resolveSendProducer(producerName, producers);
       if (!producer) return [];
 
-      const rows = leanPreview ? [] : getRowsForProducer(producerName);
-      const mixCount = leanPreview ? 0 : rows.length;
+      const ready = !isProducerReady || isProducerReady(producerName);
+      const rows = leanPreview || !ready ? [] : getRowsForProducer(producerName);
+      const mixCount = ready
+        ? leanPreview
+          ? 0
+          : rows.length
+        : producerCounts?.get(producerName) ?? 0;
       const draft = buildPayrollMailDraft(
         producer,
         mixCount,
@@ -376,6 +412,8 @@ export function PayrollSendPanel({
     getRowsForProducer,
     buildEagerly,
     mailModalOpen,
+    isProducerReady,
+    producerCounts,
     periodLabel,
     categoryLabel,
     emailTemplates.producer_payroll,
@@ -391,6 +429,11 @@ export function PayrollSendPanel({
       if (item.rows.length > 0) return item;
       const producer = resolveSendProducer(item.producerName, producers);
       if (!producer) return item;
+      if (isProducerReady && !isProducerReady(item.producerName)) {
+        // Shown once loaded: the new rows refresh the preview items.
+        requestProducers?.([item.producerName]);
+        return item;
+      }
       const rows = getRowsForProducer(item.producerName);
       return {
         ...item,
@@ -409,6 +452,8 @@ export function PayrollSendPanel({
     [
       producers,
       getRowsForProducer,
+      isProducerReady,
+      requestProducers,
       periodLabel,
       categoryLabel,
       emailTemplates.producer_payroll,
@@ -431,15 +476,15 @@ export function PayrollSendPanel({
       try {
         // Built here from the same rows the table shows, so they always match.
         await yieldToBrowser();
-        const buildExcel = (name: string) =>
-          generatePayrollExcelAttachment(getRowsForProducer(name), {
+        const buildExcel = async (name: string) =>
+          generatePayrollExcelAttachment(await fetchRowsForProducer(name), {
             producerName: name,
             periodLabel,
           });
         if (targets.length === 1) {
           triggerStatementFileDownload(
             await packStatementFile(
-              buildExcel(targets[0]),
+              await buildExcel(targets[0]),
               statementExcelFilename(targets[0])
             )
           );
@@ -449,7 +494,7 @@ export function PayrollSendPanel({
         for (let i = 0; i < targets.length; i += 1) {
           await bundle.add(
             statementExcelFilename(targets[i]),
-            buildExcel(targets[i])
+            await buildExcel(targets[i])
           );
           setDownloadProgress({ done: i + 1, total: targets.length });
           await yieldToBrowser();
@@ -471,7 +516,7 @@ export function PayrollSendPanel({
         setDownloadProgress(null);
       }
     },
-    [getRowsForProducer, periodLabel, periodFileSlug]
+    [fetchRowsForProducer, periodLabel, periodFileSlug]
   );
 
   const handleDownload = useCallback(() => {
@@ -516,6 +561,7 @@ export function PayrollSendPanel({
     async (producerName: string): Promise<{
       mode: "link" | "attachment";
       sentAt?: string;
+      rows: ProducerFacingPayrollRow[];
     }> => {
       const producer = resolveSendProducer(producerName, producers);
       if (!producer || !producerHasSendEmail(producer)) {
@@ -524,7 +570,7 @@ export function PayrollSendPanel({
         );
       }
 
-      const rows = getRowsForProducer(producerName);
+      const rows = await fetchRowsForProducer(producerName);
       const mixCount = rows.length;
       const draft = buildPayrollMailDraft(
         producer,
@@ -580,7 +626,7 @@ export function PayrollSendPanel({
           },
           token
         );
-        return { mode: "link", sentAt: sent.sent_at };
+        return { mode: "link", sentAt: sent.sent_at, rows };
       }
 
       // Server has no Storage keys yet: keep sends working with an attachment.
@@ -628,11 +674,11 @@ export function PayrollSendPanel({
         },
         token
       );
-      return { mode: "attachment", sentAt: sent.sent_at };
+      return { mode: "attachment", sentAt: sent.sent_at, rows };
     },
     [
       producers,
-      getRowsForProducer,
+      fetchRowsForProducer,
       periodLabel,
       periodKey,
       periodEndDate,
@@ -661,10 +707,9 @@ export function PayrollSendPanel({
           const targetName = targets[i];
           setSendProgress({ done: i, total: targets.length });
           try {
-            const { mode, sentAt } =
+            const { mode, sentAt, rows } =
               await sendStatementToProducer(targetName);
             if (mode === "attachment") attachmentCount += 1;
-            const rows = getRowsForProducer(targetName);
             markStatementRowsSent(
               targetName,
               rows.map((row) => row.recId),
@@ -724,7 +769,6 @@ export function PayrollSendPanel({
       sendPeriod,
       token,
       sendStatementToProducer,
-      getRowsForProducer,
       user?.id,
     ]
   );
@@ -970,6 +1014,8 @@ export function PayrollSendPanel({
               sortBy={sortBy}
               hiddenColumns={hiddenColumns}
               deferRows={!buildEagerly}
+              isProducerReady={isProducerReady}
+              requestProducers={requestProducers}
               onSendToProducer={(name) => openSendModalFor([name])}
               canSendToProducer={canSend}
               isSending={isSending}

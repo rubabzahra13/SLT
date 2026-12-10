@@ -54,7 +54,19 @@ type ProducerSchedulePreviewProps = {
   sendDisabledReason?: string;
   /** Screen only: files and emails always carry every column. */
   hiddenColumns?: readonly string[];
+  /** Rows load per producer: false until this producer's rows are in. */
+  isProducerReady?: (name: string) => boolean;
+  /** Ask the page to load these producers' rows. */
+  requestProducers?: (names: readonly string[]) => void;
 };
+
+function ScheduleRowsLoading() {
+  return (
+    <p className="px-1 py-6 text-center text-[12px] text-brand-ink-tertiary">
+      Loading schedule…
+    </p>
+  );
+}
 
 /** Same page size as Payroll / Send statement tables. */
 const SCHEDULE_PREVIEW_PAGE_SIZE = 10;
@@ -214,7 +226,13 @@ export function ProducerSchedulePreview({
   isSending = false,
   sendDisabledReason,
   hiddenColumns = NO_HIDDEN_COLUMNS,
+  isProducerReady,
+  requestProducers,
 }: ProducerSchedulePreviewProps) {
+  const ready = useCallback(
+    (name: string) => !isProducerReady || isProducerReady(name),
+    [isProducerReady]
+  );
   const [activeTabProducer, setActiveTabProducer] = useState<string>("");
   const [sidebarSearch, setSidebarSearch] = useState("");
   const [collapsedProducers, setCollapsedProducers] = useState<Set<string>>(
@@ -332,6 +350,10 @@ export function ProducerSchedulePreview({
   const loadRowsForNames = useCallback(
     (names: string[], opts?: { replace?: boolean; capCache?: boolean }) => {
       if (!deferRows || names.length === 0) return;
+      const waiting = names.filter((name) => !ready(name));
+      if (waiting.length > 0) requestProducers?.(waiting);
+      // Rows not in yet are built when they land (this runs again then).
+      names = names.filter((name) => ready(name));
       const replace = opts?.replace === true;
       const capCache = opts?.capCache === true;
       setLoadedRowsByName((prev) => {
@@ -351,7 +373,7 @@ export function ProducerSchedulePreview({
         return changed ? next : prev;
       });
     },
-    [deferRows, buildRowsFor]
+    [deferRows, buildRowsFor, ready, requestProducers]
   );
 
   const ensureRowsLoaded = useCallback(
@@ -703,7 +725,9 @@ export function ProducerSchedulePreview({
                             </h3>
                             <p className="text-[12px] text-brand-ink-secondary">
                               {deferred
-                                ? "Expand to load schedule"
+                                ? isCollapsed
+                                  ? "Expand to load schedule"
+                                  : "Loading schedule…"
                                 : `${mixCount} mix${mixCount === 1 ? "" : "es"}`}
                             </p>
                           </div>
@@ -719,11 +743,15 @@ export function ProducerSchedulePreview({
                       </button>
                       {!isCollapsed ? (
                         <div className="border-t border-brand-line/60 px-3 pb-3">
-                          <SchedulePreviewTable
-                            rows={rows}
-                            producerName={name}
-                            hiddenColumns={hiddenColumns}
-                          />
+                          {ready(name) ? (
+                            <SchedulePreviewTable
+                              rows={rows}
+                              producerName={name}
+                              hiddenColumns={hiddenColumns}
+                            />
+                          ) : (
+                            <ScheduleRowsLoading />
+                          )}
                           {onSendToProducer ? (
                             <div className="mt-3 flex justify-end">
                               <button
@@ -770,11 +798,15 @@ export function ProducerSchedulePreview({
                   </div>
                 </div>
               </div>
-              <SchedulePreviewTable
-                rows={currentRows}
-                producerName={currentProducerToView}
-                hiddenColumns={hiddenColumns}
-              />
+              {ready(currentProducerToView) ? (
+                <SchedulePreviewTable
+                  rows={currentRows}
+                  producerName={currentProducerToView}
+                  hiddenColumns={hiddenColumns}
+                />
+              ) : (
+                <ScheduleRowsLoading />
+              )}
               {embedded && onSendToProducer && currentProducerToView ? (
                 <div className="flex justify-end">
                   <button

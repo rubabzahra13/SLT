@@ -19,16 +19,12 @@ import {
 } from "@/lib/api/dashboard";
 import { openBookingsToStubMtd } from "@/lib/dashboard-pulse-charts";
 import { todayIso } from "@/lib/date-filters";
-import { doDateRangesOverlap } from "@/lib/dates";
-import { isEligibleProducerScheduleRecord } from "@/lib/export-csv";
-import { findProducerByAssignmentKey } from "@/lib/editor-assignment";
 import { useAuth } from "@/context/AuthContext";
 import {
   readScheduleHiddenColumns,
   writeScheduleHiddenColumns,
 } from "@/lib/schedule-column-visibility";
-import { useScheduleSendOrders } from "@/hooks/useScheduleSendOrders";
-import { useOpenAssignedBookings } from "@/hooks/useOpenAssignedBookings";
+import { useSendProducerData } from "@/hooks/useSendProducerData";
 import { collectOrdersBoardCachedOrders } from "@/lib/orders-board-cache";
 import { collectOpenAssignedMixRecords } from "@/lib/producer-assigned-mixes";
 import {
@@ -123,7 +119,6 @@ function SchedulePageContent() {
     mtdRecords,
     allOrders,
     activeOrders,
-    ensureLiveMtdLoaded,
   } = useAppState();
 
   const [pageTab, setPageTab] = useState<SchedulePageTab>("view");
@@ -138,11 +133,11 @@ function SchedulePageContent() {
   // Send Schedule needs real Assigned Orders + live MTD (program/invoice).
   // Board view stays on pulse stubs for egress.
   const sendActive = pageTab === "send" && Boolean(sendPeriod);
-  const {
-    bookingRecords: sendHydratedBookings,
-    conflictOrders: sendAssignedOrders,
-    ready: sendBookingsReady,
-  } = useOpenAssignedBookings(sendActive, { alwaysFetch: true });
+  // Producer list first; each producer's rows load when opened or sent.
+  const sendData = useSendProducerData(
+    "schedule",
+    sendActive && sendPeriod ? [sendPeriod.range] : null
+  );
 
   // Board view: slim pulse open_bookings (same as Dashboard capacity) —
   // never pull full GET /api/mtd?scope=live on every Schedule visit.
@@ -163,14 +158,6 @@ function SchedulePageContent() {
       cancelled = true;
     };
   }, [pageTab]);
-
-  // Send Schedule needs program/invoice detail — hydrate live MTD once then.
-  useEffect(() => {
-    if (!sendActive) return;
-    void ensureLiveMtdLoaded().catch(() => {
-      /* keep pulse / SWR */
-    });
-  }, [sendActive, ensureLiveMtdLoaded]);
 
   const [view, setView] = useState<ScheduleViewRange>(() => {
     if (viewParam === "today") return "today";
@@ -262,19 +249,9 @@ function SchedulePageContent() {
       collectOrdersBoardCachedOrders()
     );
     const fromMemory = collectOpenAssignedMixRecords(orders, mtdRecords);
-    if (sendActive) {
-      return mergeScheduleBookings(fromMemory, sendHydratedBookings);
-    }
     const pulseStubs = openBookingsToStubMtd(pulse?.open_bookings);
     return mergeScheduleBookings(fromMemory, pulseStubs);
-  }, [
-    sendActive,
-    activeOrders,
-    allOrders,
-    mtdRecords,
-    pulse?.open_bookings,
-    sendHydratedBookings,
-  ]);
+  }, [activeOrders, allOrders, mtdRecords, pulse?.open_bookings]);
 
   const teamRows = useMemo(
     () =>
@@ -331,59 +308,10 @@ function SchedulePageContent() {
     return count;
   }, [teamRows]);
 
-  const sendFilterPeriod = sendPeriod?.range ?? null;
-
-  // Send: every assigned mix overlapping the confirmed continuous period.
-  const sendProducerNames = useMemo(() => {
-    if (!sendFilterPeriod) return [];
-    const eligibleRecords = scheduleBookings.filter((rec) =>
-      isEligibleProducerScheduleRecord(rec)
-    );
-    const set = new Set<string>();
-    for (const r of eligibleRecords) {
-      if (!r.assignedProducer) continue;
-      const recStart = r.mixStartDate || r.completedAt || "";
-      const recEnd = r.mixEndDate || r.mixStartDate || r.completedAt || "";
-      if (
-        !doDateRangesOverlap(
-          { start: recStart, end: recEnd },
-          sendFilterPeriod
-        )
-      ) {
-        continue;
-      }
-      const prodObj = findProducerByAssignmentKey(r.assignedProducer, producers);
-      const name = prodObj?.name || r.assignedProducer;
-      if (name) set.add(name);
-    }
-    return Array.from(set).sort();
-  }, [scheduleBookings, producers, sendFilterPeriod]);
-
-  const loadedSendOrders = useMemo(
-    () =>
-      mergeOrdersForSchedule(
-        allOrders,
-        activeOrders,
-        sendAssignedOrders,
-        collectOrdersBoardCachedOrders()
-      ),
-    [allOrders, activeOrders, sendAssignedOrders]
+  const sendProducerNames = useMemo(
+    () => (sendData.summaries ?? []).map((s) => s.name),
+    [sendData.summaries]
   );
-  const {
-    orders: linkedSendOrders,
-    ready: linkedOrdersReady,
-    error: linkedOrdersError,
-    retry: retryLinkedOrders,
-  } = useScheduleSendOrders(
-    sendActive && sendBookingsReady,
-    mtdRecords,
-    loadedSendOrders
-  );
-  const sendOrders = useMemo(
-    () => mergeOrdersForSchedule(loadedSendOrders, linkedSendOrders),
-    [loadedSendOrders, linkedSendOrders]
-  );
-  const sendDataReady = sendBookingsReady && linkedOrdersReady;
 
   const { user } = useAuth();
   const [hiddenColumns, setHiddenColumns] = useState<string[]>([]);
@@ -479,14 +407,14 @@ function SchedulePageContent() {
       />
 
       <div className="min-h-0 flex-1 overflow-auto px-2 pb-6 pt-5 lg:px-3">
-        {sendActive && !sendDataReady ? (
+        {sendActive && !sendData.summaries ? (
           <div className="py-12 text-center text-[13px] text-brand-ink-secondary">
-            {linkedOrdersError ? (
+            {sendData.error ? (
               <>
-                <p>Schedules could not be loaded: {linkedOrdersError}</p>
+                <p>Schedules could not be loaded: {sendData.error}</p>
                 <button
                   type="button"
-                  onClick={retryLinkedOrders}
+                  onClick={sendData.retry}
                   className="mt-2 font-semibold text-brand-blue"
                 >
                   Try again
@@ -502,11 +430,15 @@ function SchedulePageContent() {
             producerNames={sendProducerNames}
             categoryProducers={producers}
             selectedSendEditor={selectedSendEditor}
-            mtdRecords={mtdRecords}
-            allOrders={sendOrders}
+            mtdRecords={sendData.records}
+            allOrders={sendData.orders}
             producers={producers}
             sendPeriod={sendPeriod}
             sortBy={sendSortBy}
+            loadProducer={sendData.loadProducer}
+            requestProducers={sendData.requestProducers}
+            isProducerReady={sendData.isReady}
+            producerCounts={sendData.counts}
           />
         ) : view === "today" ? (
           <TeamScheduleTodayView
