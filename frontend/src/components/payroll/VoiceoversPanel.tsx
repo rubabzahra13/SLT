@@ -100,6 +100,8 @@ export function VoiceoversPanel({
     try {
       await onDelete(id);
       setDeleteTarget(null);
+    } catch {
+      // The page shows the error. Keep the dialog open to retry.
     } finally {
       setDeletingId(null);
     }

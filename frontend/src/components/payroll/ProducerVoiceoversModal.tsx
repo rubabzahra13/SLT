@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronLeft, ChevronRight, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Trash2, X } from "lucide-react";
 import type { ProducerFacingPayrollRow } from "@/lib/export-csv";
 
 const PAGE_SIZE = 8;
@@ -12,6 +12,8 @@ type ProducerVoiceoversModalProps = {
   producerName: string;
   rows: ProducerFacingPayrollRow[];
   onClose: () => void;
+  /** Archive only: offers "Delete forever" on each line. */
+  onDelete?: (row: ProducerFacingPayrollRow) => void;
 };
 
 export function ProducerVoiceoversModal({
@@ -19,6 +21,7 @@ export function ProducerVoiceoversModal({
   producerName,
   rows,
   onClose,
+  onDelete,
 }: ProducerVoiceoversModalProps) {
   const [mounted, setMounted] = useState(false);
   const [page, setPage] = useState(0);
@@ -27,10 +30,11 @@ export function ProducerVoiceoversModal({
     setMounted(true);
   }, []);
 
+  // Reset per producer, not per row change, so deleting keeps the page.
   useEffect(() => {
     if (!open) return;
     setPage(0);
-  }, [open, rows]);
+  }, [open, producerName]);
 
   useEffect(() => {
     if (!open) return;
@@ -99,7 +103,7 @@ export function ProducerVoiceoversModal({
           {pageRows.map((row) => (
             <li
               key={row.recId}
-              className="flex items-baseline gap-3 rounded-xl px-3 py-2 text-[13px] leading-5"
+              className="flex items-center gap-3 rounded-xl px-3 py-2 text-[13px] leading-5"
             >
               <span className="min-w-0 flex-1 truncate font-medium tracking-[-0.01em] text-brand-ink">
                 {row.programName || "Voiceover"}
@@ -111,6 +115,17 @@ export function ProducerVoiceoversModal({
               <span className="shrink-0 font-semibold tabular-nums tracking-tight text-brand-ink">
                 {row.totalPayout}
               </span>
+              {onDelete ? (
+                <button
+                  type="button"
+                  onClick={() => onDelete(row)}
+                  title="Delete forever"
+                  aria-label={`Delete ${row.programName || "voiceover"} forever`}
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-brand-ink-tertiary transition hover:bg-brand-danger/10 hover:text-brand-danger"
+                >
+                  <Trash2 className="h-3.5 w-3.5" strokeWidth={2} />
+                </button>
+              ) : null}
             </li>
           ))}
         </ul>

@@ -1354,7 +1354,9 @@ export type ProducerFacingScheduleRow = {
   mixEndDate: string;
   assignedProducer: string;
   programName: string;
-  contactName: string;
+  coachName: string;
+  musicAffiliate: string;
+  timeLimit: string;
   invoice: string;
   category: string;
   subtype: string;
@@ -1365,20 +1367,29 @@ export type ProducerFacingScheduleRow = {
 };
 
 /**
- * Producer-facing schedule (Send Schedule preview, CSV attachment, schedule email).
- * Only mixStartDate is shown, labeled Mix Due Date — mix end is never exposed to producers.
+ * The one definition of the Send Schedule columns: table, Excel, CSV fallback,
+ * email body and previews all render from here. Scheduling only, no payments.
+ * Mix Due Date reads mixStartDate; mix end is never exposed to producers.
+ * Rows carry more fields for grouping and sorting; only these are shown.
  */
 export const PRODUCER_SCHEDULE_COLUMNS = [
-  { key: "mixStartDate", label: "Mix Due Date" },
-  { key: "assignedProducer", label: "Producer" },
-  { key: "programName", label: "Program Name" },
-  { key: "contactName", label: "Contact Name" },
-  { key: "invoice", label: "Invoice #" },
-  { key: "category", label: "Category" },
-  { key: "subtype", label: "Subtype" },
-  { key: "package", label: "Package Type" },
-  { key: "status", label: "Status" },
+  { key: "coachName", label: "Coach Name", widthChars: 22 },
+  { key: "programName", label: "Program Name", widthChars: 28 },
+  { key: "package", label: "Package Type", widthChars: 18 },
+  { key: "timeLimit", label: "Mix Length", widthChars: 12 },
+  { key: "musicAffiliate", label: "Music Affiliate", widthChars: 30 },
+  { key: "invoice", label: "Invoice Number", widthChars: 16 },
+  { key: "mixStartDate", label: "Mix Due Date", widthChars: 16 },
 ];
+
+/** Cell text shared by every schedule surface. Placeholders read as blank. */
+export function scheduleCellText(
+  row: ProducerFacingScheduleRow,
+  key: string
+): string {
+  const text = String(row[key] ?? "").trim();
+  return !text || text === "-" || text === "None" ? "" : text;
+}
 
 export function getProducerFacingScheduleRows(
   records: MTDRecord[],
@@ -1388,7 +1399,7 @@ export function getProducerFacingScheduleRows(
   filterPeriod?: { start?: string; end?: string },
   formScope?: ScheduleSendFormScope
 ): ProducerFacingScheduleRow[] {
-  const orderById = new Map(allOrders.map((o) => [o.id, o]));
+  const orderById = orderLookupMap(allOrders);
 
   // Merge Orders Assigned (order SoT) with MTD board rows, then apply
   // schedule eligibility (dates + Ongoing/Outsourced / pre-MTD Assigned).
@@ -1441,21 +1452,23 @@ export function getProducerFacingScheduleRows(
       : inferMTDRecordStatus(rec) === "Outsourced"
         ? "Outsourced"
         : "Ongoing";
+    const linked = findLinkedOrder(rec, allOrders);
+    const order = orderFromMTDRecord(rec, linked, orderById);
+    const identity = statementIdentityFields(rec, linked, orderById);
 
     preparedRows.push({
       mixStartDate: toIsoDateString(rec.mixStartDate) || "-",
       mixEndDate: toIsoDateString(rec.mixEndDate ?? rec.mixStartDate) || "-",
       assignedProducer: prodName,
-      programName: rec.programName || "-",
-      contactName: rec.contactName || "-",
+      programName: identity.programName || "-",
+      coachName: identity.coachName || "-",
+      musicAffiliate: identity.musicAffiliate || "-",
+      timeLimit:
+        resolveProducerStatementMixLength(rec, order, linked, orderById) || "-",
       invoice: rec.invoice || "-",
       category: getFormTypeLabel(meta.formType),
       subtype: getSubtypeLabel(meta.canonicalSubtypeId) || "-",
-      package: resolveProducerStatementPackageType(
-        rec,
-        findLinkedOrder(rec, allOrders),
-        orderById
-      ),
+      package: resolveProducerStatementPackageType(rec, linked, orderById),
       status: scheduleStatus,
       recId: rec.id,
     });

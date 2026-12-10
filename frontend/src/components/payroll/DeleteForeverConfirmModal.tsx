@@ -11,6 +11,8 @@ type DeleteForeverConfirmModalProps = {
   record?: MTDRecord | null;
   /** Bulk archive delete — when set, ignores single-record copy. */
   count?: number;
+  /** A paid voiceover to delete, named in the copy. */
+  voiceoverName?: string;
   deleting?: boolean;
   onClose: () => void;
   onConfirm: () => void;
@@ -20,6 +22,7 @@ export function DeleteForeverConfirmModal({
   open,
   record = null,
   count,
+  voiceoverName,
   deleting = false,
   onClose,
   onConfirm,
@@ -51,7 +54,7 @@ export function DeleteForeverConfirmModal({
   }, [open]);
 
   if (!mounted || !open) return null;
-  if (!isBulk && !record) return null;
+  if (!isBulk && !record && !voiceoverName) return null;
 
   const invoice = record?.invoice?.trim();
 
@@ -94,7 +97,7 @@ export function DeleteForeverConfirmModal({
               </>
             ) : (
               <>
-                {titleCase(record!.programName)}
+                {titleCase(record?.programName ?? voiceoverName ?? "")}
                 {invoice ? (
                   <>
                     {" "}

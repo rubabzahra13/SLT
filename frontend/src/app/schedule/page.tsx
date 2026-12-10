@@ -22,6 +22,12 @@ import { todayIso } from "@/lib/date-filters";
 import { doDateRangesOverlap } from "@/lib/dates";
 import { isEligibleProducerScheduleRecord } from "@/lib/export-csv";
 import { findProducerByAssignmentKey } from "@/lib/editor-assignment";
+import { useAuth } from "@/context/AuthContext";
+import {
+  readScheduleHiddenColumns,
+  writeScheduleHiddenColumns,
+} from "@/lib/schedule-column-visibility";
+import { useScheduleSendOrders } from "@/hooks/useScheduleSendOrders";
 import { useOpenAssignedBookings } from "@/hooks/useOpenAssignedBookings";
 import { collectOrdersBoardCachedOrders } from "@/lib/orders-board-cache";
 import { collectOpenAssignedMixRecords } from "@/lib/producer-assigned-mixes";
@@ -135,6 +141,7 @@ function SchedulePageContent() {
   const {
     bookingRecords: sendHydratedBookings,
     conflictOrders: sendAssignedOrders,
+    ready: sendBookingsReady,
   } = useOpenAssignedBookings(sendActive, { alwaysFetch: true });
 
   // Board view: slim pulse open_bookings (same as Dashboard capacity) —
@@ -352,7 +359,7 @@ function SchedulePageContent() {
     return Array.from(set).sort();
   }, [scheduleBookings, producers, sendFilterPeriod]);
 
-  const sendOrders = useMemo(
+  const loadedSendOrders = useMemo(
     () =>
       mergeOrdersForSchedule(
         allOrders,
@@ -362,6 +369,27 @@ function SchedulePageContent() {
       ),
     [allOrders, activeOrders, sendAssignedOrders]
   );
+  const {
+    orders: linkedSendOrders,
+    ready: linkedOrdersReady,
+    error: linkedOrdersError,
+    retry: retryLinkedOrders,
+  } = useScheduleSendOrders(
+    sendActive && sendBookingsReady,
+    mtdRecords,
+    loadedSendOrders
+  );
+  const sendOrders = useMemo(
+    () => mergeOrdersForSchedule(loadedSendOrders, linkedSendOrders),
+    [loadedSendOrders, linkedSendOrders]
+  );
+  const sendDataReady = sendBookingsReady && linkedOrdersReady;
+
+  const { user } = useAuth();
+  const [hiddenColumns, setHiddenColumns] = useState<string[]>([]);
+  useEffect(() => {
+    setHiddenColumns(readScheduleHiddenColumns(user?.id));
+  }, [user?.id]);
 
   useEffect(() => {
     if (selectedSendEditor === "all") return;
@@ -419,6 +447,11 @@ function SchedulePageContent() {
               onSelectedSendEditorChange={setSelectedSendEditor}
               sortBy={sendSortBy}
               onSortByChange={setSendSortBy}
+              hiddenColumns={hiddenColumns}
+              onHiddenColumnsChange={(hidden) => {
+                setHiddenColumns(hidden);
+                writeScheduleHiddenColumns(user?.id, hidden);
+              }}
             />
           ) : (
             <SchedulePageToolbar
@@ -446,8 +479,26 @@ function SchedulePageContent() {
       />
 
       <div className="min-h-0 flex-1 overflow-auto px-2 pb-6 pt-5 lg:px-3">
-        {sendActive && sendPeriod ? (
+        {sendActive && !sendDataReady ? (
+          <div className="py-12 text-center text-[13px] text-brand-ink-secondary">
+            {linkedOrdersError ? (
+              <>
+                <p>Schedules could not be loaded: {linkedOrdersError}</p>
+                <button
+                  type="button"
+                  onClick={retryLinkedOrders}
+                  className="mt-2 font-semibold text-brand-blue"
+                >
+                  Try again
+                </button>
+              </>
+            ) : (
+              "Loading schedules…"
+            )}
+          </div>
+        ) : sendActive && sendPeriod ? (
           <ScheduleSendPanel
+            hiddenColumns={hiddenColumns}
             producerNames={sendProducerNames}
             categoryProducers={producers}
             selectedSendEditor={selectedSendEditor}

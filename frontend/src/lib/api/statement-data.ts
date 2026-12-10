@@ -6,6 +6,22 @@ import { fetchAllListPages } from "./pagination";
 
 const ORDER_ID_BATCH = 100;
 
+/** The exact orders behind a set of mixes, whatever board they are on. */
+export async function fetchOrdersByIdsApi(
+  orderIds: readonly string[]
+): Promise<Order[]> {
+  const ids = [...new Set(orderIds.filter(Boolean))];
+  const orders: Order[] = [];
+  for (let i = 0; i < ids.length; i += ORDER_ID_BATCH) {
+    const batch = ids.slice(i, i + ORDER_ID_BATCH).join(",");
+    const res = await apiClient.get<{ orders: BackendOrder[] }>(
+      `/api/orders?ids=${batch}&page_size=${ORDER_ID_BATCH}`
+    );
+    orders.push(...res.orders.map((o) => transformOrder(o)));
+  }
+  return orders;
+}
+
 export async function fetchStatementDataApi(): Promise<{
   records: MTDRecord[];
   orders: Order[];
@@ -16,14 +32,8 @@ export async function fetchStatementDataApi(): Promise<{
     { pageSize: 200 }
   );
   const records = rows.map(transformMTDRecord);
-  const ids = [...new Set(records.map((r) => r.orderId).filter(Boolean))];
-  const orders: Order[] = [];
-  for (let i = 0; i < ids.length; i += ORDER_ID_BATCH) {
-    const batch = ids.slice(i, i + ORDER_ID_BATCH).join(",");
-    const res = await apiClient.get<{ orders: BackendOrder[] }>(
-      `/api/orders?ids=${batch}&page_size=${ORDER_ID_BATCH}`
-    );
-    orders.push(...res.orders.map((o) => transformOrder(o)));
-  }
+  const orders = await fetchOrdersByIdsApi(
+    records.map((r) => r.orderId ?? "")
+  );
   return { records, orders };
 }

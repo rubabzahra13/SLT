@@ -1,7 +1,9 @@
 "use client";
 
+import { PayrollColumnsMenu } from "@/components/payroll/PayrollColumnsMenu";
 import { MTDSortMenu } from "@/components/mtd/MTDTableFilters";
 import { ProducerSelect } from "@/components/ui/ProducerSelect";
+import { PRODUCER_SCHEDULE_COLUMNS } from "@/lib/export-csv";
 import type { MTDSortBy } from "@/lib/mtd-filters";
 import type { Producer } from "@/types";
 
@@ -11,6 +13,8 @@ type ScheduleSendToolbarProps = {
   onSelectedSendEditorChange: (editor: string) => void;
   sortBy: MTDSortBy;
   onSortByChange: (sortBy: MTDSortBy) => void;
+  hiddenColumns: string[];
+  onHiddenColumnsChange: (hidden: string[]) => void;
 };
 
 export function ScheduleSendToolbar({
@@ -19,6 +23,8 @@ export function ScheduleSendToolbar({
   onSelectedSendEditorChange,
   sortBy,
   onSortByChange,
+  hiddenColumns,
+  onHiddenColumnsChange,
 }: ScheduleSendToolbarProps) {
   return (
     <div
@@ -43,6 +49,12 @@ export function ScheduleSendToolbar({
           aria-hidden
         />
         <MTDSortMenu grouped value={sortBy} onChange={onSortByChange} />
+        <PayrollColumnsMenu
+          grouped
+          fixedColumns={PRODUCER_SCHEDULE_COLUMNS}
+          prefs={{ hidden: hiddenColumns, order: [] }}
+          onPrefsChange={({ hidden }) => onHiddenColumnsChange(hidden)}
+        />
       </div>
     </div>
   );

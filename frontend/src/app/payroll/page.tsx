@@ -313,6 +313,8 @@ export default function PayrollPage() {
     string[] | null
   >(null);
   const [deletingForever, setDeletingForever] = useState(false);
+  const [deletePaidVoiceover, setDeletePaidVoiceover] =
+    useState<ProducerFacingPayrollRow | null>(null);
   const [markPaidRecord, setMarkPaidRecord] = useState<MTDRecord | null>(null);
   const [markPaidGroup, setMarkPaidGroup] = useState<{
     voiceoverIds: string[];
@@ -949,6 +951,29 @@ export default function PayrollPage() {
   const confirmDeleteForever = useCallback(async () => {
     if (isViewOnly || deletingForever) return;
 
+    if (deletePaidVoiceover) {
+      const id = deletePaidVoiceover.recId;
+      setDeletingForever(true);
+      try {
+        await removePayrollAddon(id);
+        setPaidVoiceovers((prev) => prev.filter((a) => a.id !== id));
+        setVoiceoversModal((prev) => {
+          const rows = prev?.rows.filter((row) => row.recId !== id) ?? [];
+          return prev && rows.length > 0 ? { ...prev, rows } : null;
+        });
+        setDeletePaidVoiceover(null);
+      } catch (err) {
+        addAlert({
+          tone: "error",
+          title: "Voiceover was not deleted",
+          message: err instanceof Error ? err.message : "Please try again.",
+        });
+      } finally {
+        setDeletingForever(false);
+      }
+      return;
+    }
+
     if (pendingBulkDeleteIds && pendingBulkDeleteIds.length > 0) {
       const ids = pendingBulkDeleteIds;
       setDeletingForever(true);
@@ -988,6 +1013,9 @@ export default function PayrollPage() {
     }
   }, [
     isViewOnly,
+    deletePaidVoiceover,
+    removePayrollAddon,
+    addAlert,
     deleteForeverRecord,
     pendingBulkDeleteIds,
     deletingForever,
@@ -1337,11 +1365,17 @@ export default function PayrollPage() {
       try {
         await removePayrollAddon(id);
       } catch (err) {
-        console.error("Failed to delete payroll add-on:", err);
+        addAlert({
+          tone: "error",
+          title: "Voiceover was not deleted",
+          message: err instanceof Error ? err.message : "Please try again.",
+        });
+        // Callers keep their dialog open, and an edit must not add a duplicate.
+        throw err;
       }
       setAddonDeleteId(null);
     },
-    [removePayrollAddon]
+    [removePayrollAddon, addAlert]
   );
 
   const payrollAddonsRef = useRef(payrollAddons);
@@ -2941,7 +2975,14 @@ export default function PayrollPage() {
         open={Boolean(voiceoversModal)}
         producerName={voiceoversModal?.name ?? ""}
         rows={voiceoversModal?.rows ?? []}
-        onClose={() => setVoiceoversModal(null)}
+        onClose={() => {
+          if (!deletePaidVoiceover) setVoiceoversModal(null);
+        }}
+        onDelete={
+          pageTab === "archive" && !isViewOnly
+            ? setDeletePaidVoiceover
+            : undefined
+        }
       />
 
       <MiscAdjustmentModal
@@ -2958,14 +2999,21 @@ export default function PayrollPage() {
       <DeleteForeverConfirmModal
         open={
           Boolean(deleteForeverRecord) ||
+          Boolean(deletePaidVoiceover) ||
           Boolean(pendingBulkDeleteIds && pendingBulkDeleteIds.length > 0)
         }
         record={deleteForeverRecord}
         count={pendingBulkDeleteIds?.length}
+        voiceoverName={
+          deletePaidVoiceover
+            ? deletePaidVoiceover.programName || "Voiceover"
+            : undefined
+        }
         deleting={deletingForever}
         onClose={() => {
           if (deletingForever) return;
           setDeleteForeverRecord(null);
+          setDeletePaidVoiceover(null);
           setPendingBulkDeleteIds(null);
         }}
         onConfirm={() => void confirmDeleteForever()}

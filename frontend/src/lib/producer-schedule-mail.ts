@@ -7,6 +7,7 @@ import {
 } from "@/lib/excel-xlsx";
 import {
   PRODUCER_SCHEDULE_COLUMNS,
+  scheduleCellText,
   type ProducerFacingScheduleRow,
 } from "@/lib/export-csv";
 import type { Producer } from "@/types";
@@ -38,30 +39,6 @@ function escapeHtml(text: string): string {
 
 function htmlMultiline(value: string): string {
   return escapeHtml(value).replace(/\n/g, "<br />");
-}
-
-function cellValue(row: ProducerFacingScheduleRow, key: string): string {
-  const value = row[key];
-  const text = String(value ?? "").trim();
-  if (!text || text === "-" || text === "None") return "";
-  return text;
-}
-
-function scheduleExcelColumns(): ExcelColumnDef[] {
-  return PRODUCER_SCHEDULE_COLUMNS.map((column) => ({
-    key: column.key,
-    label: column.label,
-    widthChars:
-      column.key === "programName"
-        ? 28
-        : column.key === "mixStartDate" || column.key === "mixEndDate"
-          ? 14
-          : column.key === "package"
-            ? 16
-            : column.key === "timeLimit"
-              ? 12
-              : Math.max(14, Math.min(26, column.label.length + 3)),
-  }));
 }
 
 export function scheduleAttachmentFilename(producerName: string): string {
@@ -108,7 +85,7 @@ export function renderScheduleRowsPlainText(
   return rows
     .map((row, index) => {
       const fields = PRODUCER_SCHEDULE_COLUMNS.map(
-        (column) => `${column.label}: ${cellValue(row, column.key)}`
+        (column) => `${column.label}: ${scheduleCellText(row, column.key)}`
       );
       return [`Mix ${index + 1}`, ...fields].join("\n");
     })
@@ -144,15 +121,10 @@ function renderScheduleRowsHtmlTable(rows: ProducerFacingScheduleRow[]): string 
       : rows
           .map((row, index) => {
             const cells = PRODUCER_SCHEDULE_COLUMNS.map((column) => {
-              const value = cellValue(row, column.key);
+              const value = scheduleCellText(row, column.key);
               const isProgram = column.key === "programName";
-              const isStatus = column.key === "status";
-              const color = isProgram
-                ? "#0f1419"
-                : isStatus
-                  ? "#e86a17"
-                  : "rgba(15,20,25,0.64)";
-              const weight = isProgram || isStatus ? "600" : "400";
+              const color = isProgram ? "#0f1419" : "rgba(15,20,25,0.64)";
+              const weight = isProgram ? "600" : "400";
               return `<td style="padding:10px 12px;border:1px solid rgba(15,30,45,0.08);font-size:12px;line-height:1.4;color:${color};font-weight:${weight};white-space:nowrap;background:${index % 2 === 0 ? "#ffffff" : "#fafbfc"};">${escapeHtml(value)}</td>`;
             }).join("");
             return `<tr>${cells}</tr>`;
@@ -227,11 +199,11 @@ export function buildScheduleAttachmentPresentation(
   options?: { producerName?: string }
 ): ScheduleAttachmentPresentation {
   const producerName = options?.producerName?.trim() || "";
-  const columns = scheduleExcelColumns();
+  const columns: ExcelColumnDef[] = PRODUCER_SCHEDULE_COLUMNS;
   const displayRows = rows.map((row) => {
     const out: Record<string, string> = {};
     for (const column of columns) {
-      out[column.key] = cellValue(row, column.key);
+      out[column.key] = scheduleCellText(row, column.key);
     }
     return out;
   });

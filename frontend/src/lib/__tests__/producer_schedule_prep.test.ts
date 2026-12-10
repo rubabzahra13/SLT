@@ -169,30 +169,55 @@ describe("Producer Schedule Preparation Unit Tests", () => {
       "Casey Marlow"
     );
 
-    assert.ok(csv.includes("Mix Due Date,Producer,Program Name,Contact Name,Invoice #,Category,Subtype,Package,Status"));
+    assert.ok(csv.includes("Coach Name,Program Name,Package Type,Mix Length,Music Affiliate,Invoice Number,Mix Due Date"));
     assert.ok(!csv.includes("Mix Start Date"));
     assert.ok(!csv.includes("Mix End Date"));
     assert.ok(csv.includes("2026-09-12"));
-    assert.ok(csv.includes("Casey Marlow"));
     assert.ok(csv.includes("Alpha Cheer"));
     assert.ok(csv.includes("INV-101"));
   });
 
-  it("has exactly 9 defined producer schedule columns (no mix end)", () => {
-    assert.strictEqual(PRODUCER_SCHEDULE_COLUMNS.length, 9);
-    const keys = PRODUCER_SCHEDULE_COLUMNS.map((c) => c.key);
-    assert.deepStrictEqual(keys, [
-      "mixStartDate",
-      "assignedProducer",
-      "programName",
-      "contactName",
-      "invoice",
-      "category",
-      "subtype",
-      "package",
-      "status",
-    ]);
-    assert.equal(PRODUCER_SCHEDULE_COLUMNS[0]?.label, "Mix Due Date");
+  it("has exactly the seven scheduling columns, in order", () => {
+    assert.deepStrictEqual(
+      PRODUCER_SCHEDULE_COLUMNS.map((c) => [c.key, c.label]),
+      [
+        ["coachName", "Coach Name"],
+        ["programName", "Program Name"],
+        ["package", "Package Type"],
+        ["timeLimit", "Mix Length"],
+        ["musicAffiliate", "Music Affiliate"],
+        ["invoice", "Invoice Number"],
+        ["mixStartDate", "Mix Due Date"],
+      ]
+    );
+  });
+
+  it("maps school programs, mix length, affiliate and due date", () => {
+    const order = {
+      id: "ord-school",
+      formType: "school-all-star-cheer",
+      cheerFormSubtype: "school-cheer",
+      contactName: "coach amy",
+      schoolName: "Alpha High School",
+      programName: "",
+      musicAffiliate: "New Level Music",
+      timeLengthOfMix: "2:30",
+      price: 700,
+      status: "active",
+      needsAttention: false,
+      createdAt: "2026-09-01T00:00:00Z",
+      assignedProducer: "Casey Marlow",
+      mixStartDate: "2026-09-12",
+      mixEndDate: "2026-09-15",
+    } as unknown as Order;
+
+    const [row] = getProducerFacingScheduleRows([], [order], mockProducers);
+
+    assert.equal(row.coachName, "Coach Amy");
+    assert.match(row.programName, /Alpha High School/i);
+    assert.equal(row.musicAffiliate, "New Level Music");
+    assert.equal(row.timeLimit, "2:30");
+    assert.equal(row.mixStartDate, "2026-09-12");
   });
 
   it("keeps only the selected cheer subcategory in preview rows and CSV", () => {

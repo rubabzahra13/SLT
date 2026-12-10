@@ -171,7 +171,7 @@ describe("Producer Schedule Strict Eligibility Rules", () => {
     assert.equal(isEligibleProducerScheduleRecord(missingEnd), false);
   });
 
-  it("displays Scheduled / Ongoing / Outsourced statuses in preview and CSV export", () => {
+  it("displays Scheduled / Ongoing / Outsourced statuses on rows, never in the CSV", () => {
     const mixedRecords: MTDRecord[] = [
       createMockRecord({
         id: "rec-1",
@@ -235,9 +235,8 @@ describe("Producer Schedule Strict Eligibility Rules", () => {
     assert.equal(byName["Casey Orders Assigned"], "Scheduled");
 
     const csvCasey = generateScheduleCsv(mixedRecords, mockOrders, mockProducers, "Casey Marlow");
-    assert.ok(csvCasey.includes("Ongoing"));
-    assert.ok(csvCasey.includes("Outsourced"));
-    assert.ok(csvCasey.includes("Scheduled"));
+    assert.ok(!csvCasey.includes("Ongoing"));
+    assert.ok(csvCasey.includes("Casey Outsourced Mix"));
     assert.equal(csvCasey.includes("Casey Payroll Mix"), false);
   });
 

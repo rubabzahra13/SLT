@@ -57,6 +57,7 @@ type ScheduleSendPanelProps = {
   producers: Producer[];
   sendPeriod: ScheduleSendPeriodSelection;
   sortBy?: MTDSortBy;
+  hiddenColumns?: readonly string[];
 };
 
 type SendFeedback = {
@@ -114,6 +115,7 @@ export function ScheduleSendPanel({
   producers,
   sendPeriod,
   sortBy = "newest",
+  hiddenColumns,
 }: ScheduleSendPanelProps) {
   const filterPeriod = sendPeriod.range;
   const { token, isViewOnly } = useAuth();
@@ -750,6 +752,7 @@ export function ScheduleSendPanel({
         <div className="min-h-0 flex-1 overflow-y-auto">
           {canExport ? (
             <ProducerSchedulePreview
+              hiddenColumns={hiddenColumns}
               embedded
               sendLayout={sendLayout}
               selectedProducer={viewingAll ? "all" : selectedSendEditor}

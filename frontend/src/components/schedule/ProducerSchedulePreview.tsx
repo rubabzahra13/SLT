@@ -20,6 +20,7 @@ import { datedExcelFilename, triggerExcelDownload } from "@/lib/csv-download";
 import {
   PRODUCER_SCHEDULE_COLUMNS,
   getProducerFacingScheduleRows,
+  scheduleCellText,
   type ProducerFacingScheduleRow,
   type ScheduleSendFormScope,
 } from "@/lib/export-csv";
@@ -51,18 +52,26 @@ type ProducerSchedulePreviewProps = {
   canSendToProducer?: boolean;
   isSending?: boolean;
   sendDisabledReason?: string;
+  /** Screen only: files and emails always carry every column. */
+  hiddenColumns?: readonly string[];
 };
 
 /** Same page size as Payroll / Send statement tables. */
 const SCHEDULE_PREVIEW_PAGE_SIZE = 10;
+const NO_HIDDEN_COLUMNS: readonly string[] = [];
 
 function SchedulePreviewTable({
   rows,
   producerName,
+  hiddenColumns,
 }: {
   rows: ProducerFacingScheduleRow[];
   producerName: string;
+  hiddenColumns: readonly string[];
 }) {
+  const columns = PRODUCER_SCHEDULE_COLUMNS.filter(
+    (col) => !hiddenColumns.includes(col.key)
+  );
   const [page, setPage] = useState(0);
   const totalPages = Math.max(
     1,
@@ -100,10 +109,7 @@ function SchedulePreviewTable({
         <table className="w-full min-w-[1000px] border-collapse text-left">
           <thead>
             <tr className="table-header-row border-b border-brand-line/70 bg-brand-bg/80">
-              <th className="table-header-cell w-12 px-3 py-2.5 text-center text-[11px] font-bold uppercase text-brand-ink-secondary">
-                #
-              </th>
-              {PRODUCER_SCHEDULE_COLUMNS.map((col) => (
+              {columns.map((col) => (
                 <th
                   key={col.key}
                   className="table-header-cell whitespace-nowrap px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-brand-ink-secondary"
@@ -117,7 +123,7 @@ function SchedulePreviewTable({
             {rows.length === 0 ? (
               <tr>
                 <td
-                  colSpan={PRODUCER_SCHEDULE_COLUMNS.length + 1}
+                  colSpan={Math.max(columns.length, 1)}
                   className="px-4 py-8 text-center text-[13px] text-brand-ink-tertiary"
                 >
                   No ongoing scheduled mixes found for this producer.
@@ -132,29 +138,18 @@ function SchedulePreviewTable({
                     key={row.recId || rowNum}
                     className="transition-colors hover:bg-brand-bg/40"
                   >
-                    <td className="px-3 py-2.5 text-center font-mono text-[12px] text-brand-ink-tertiary">
-                      {rowNum}
-                    </td>
-                    {PRODUCER_SCHEDULE_COLUMNS.map((col) => {
-                      const val = row[col.key];
-                      const isProgramCol = col.key === "programName";
-                      const isStatusCol = col.key === "status";
-
-                      return (
-                        <td
-                          key={col.key}
-                          className={`whitespace-nowrap px-3 py-2.5 text-[12px] ${
-                            isProgramCol
-                              ? "font-semibold text-brand-ink"
-                              : isStatusCol
-                                ? "font-medium text-brand-orange"
-                                : "text-brand-ink-secondary"
-                          }`}
-                        >
-                          {String(val ?? "-")}
-                        </td>
-                      );
-                    })}
+                    {columns.map((col) => (
+                      <td
+                        key={col.key}
+                        className={`whitespace-nowrap px-3 py-2.5 text-[12px] ${
+                          col.key === "programName"
+                            ? "font-semibold text-brand-ink"
+                            : "text-brand-ink-secondary"
+                        }`}
+                      >
+                        {scheduleCellText(row, col.key) || "-"}
+                      </td>
+                    ))}
                   </tr>
                 );
               })
@@ -218,6 +213,7 @@ export function ProducerSchedulePreview({
   canSendToProducer = false,
   isSending = false,
   sendDisabledReason,
+  hiddenColumns = NO_HIDDEN_COLUMNS,
 }: ProducerSchedulePreviewProps) {
   const [activeTabProducer, setActiveTabProducer] = useState<string>("");
   const [sidebarSearch, setSidebarSearch] = useState("");
@@ -726,6 +722,7 @@ export function ProducerSchedulePreview({
                           <SchedulePreviewTable
                             rows={rows}
                             producerName={name}
+                            hiddenColumns={hiddenColumns}
                           />
                           {onSendToProducer ? (
                             <div className="mt-3 flex justify-end">
@@ -776,6 +773,7 @@ export function ProducerSchedulePreview({
               <SchedulePreviewTable
                 rows={currentRows}
                 producerName={currentProducerToView}
+                hiddenColumns={hiddenColumns}
               />
               {embedded && onSendToProducer && currentProducerToView ? (
                 <div className="flex justify-end">

@@ -17,6 +17,7 @@ import {
 import { triggerExcelDownload } from "@/lib/csv-download";
 import {
   PRODUCER_SCHEDULE_COLUMNS,
+  scheduleCellText,
   type ProducerFacingScheduleRow,
 } from "@/lib/export-csv";
 import {
@@ -190,17 +191,14 @@ function ScheduleAttachmentViewer({
                       {presentation.columns.map((column) => {
                         const value = row[column.key] || "";
                         const isProgram = column.key === "programName";
-                        const isStatus = column.key === "status";
                         return (
                           <td
                             key={column.key}
                             className={clsx(
                               "whitespace-nowrap px-3 py-2 text-[12px]",
-                              isProgram && "font-semibold text-brand-ink",
-                              isStatus && "font-semibold text-brand-orange",
-                              !isProgram &&
-                                !isStatus &&
-                                "text-brand-ink-secondary"
+                              isProgram
+                                ? "font-semibold text-brand-ink"
+                                : "text-brand-ink-secondary"
                             )}
                           >
                             {value || "-"}
@@ -264,17 +262,16 @@ function ScheduleMailTablePreview({
                   className="bg-white even:bg-brand-bg/30"
                 >
                   {PRODUCER_SCHEDULE_COLUMNS.map((column) => {
-                    const value = String(row[column.key] ?? "-");
+                    const value = scheduleCellText(row, column.key) || "-";
                     const isProgram = column.key === "programName";
-                    const isStatus = column.key === "status";
                     return (
                       <td
                         key={column.key}
                         className={clsx(
                           "whitespace-nowrap px-3 py-2 text-[11px]",
-                          isProgram && "font-semibold text-brand-ink",
-                          isStatus && "font-semibold text-brand-orange",
-                          !isProgram && !isStatus && "text-brand-ink-secondary"
+                          isProgram
+                            ? "font-semibold text-brand-ink"
+                            : "text-brand-ink-secondary"
                         )}
                       >
                         {value}
