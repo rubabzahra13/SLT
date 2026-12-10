@@ -468,6 +468,17 @@ export function PayrollSendMailModal({
   const previewError =
     !previewReady && activeName ? errorByName.get(activeName) : undefined;
 
+  // Reloading or closing the tab would stop the remaining emails: ask first.
+  useEffect(() => {
+    if (!isSending) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [isSending]);
+
   const multiple = items.length > 1;
 
   const itemForTab = (item: PayrollSendPreviewItem) =>
@@ -522,7 +533,9 @@ export function PayrollSendMailModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg p-1.5 text-brand-ink-tertiary transition hover:bg-brand-bg hover:text-brand-ink"
+              disabled={isSending}
+              title={isSending ? "Emails are still sending" : undefined}
+              className="rounded-lg p-1.5 text-brand-ink-tertiary transition hover:bg-brand-bg hover:text-brand-ink disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
               aria-label="Close dialog"
             >
               <X className="h-4 w-4" />
