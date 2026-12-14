@@ -589,7 +589,12 @@ export function PayrollSendPanel({
       { label: "Period", value: periodLabel },
       { label: "Mode", value: sendPeriodModeLabel(sendPeriod) },
       { label: "Producer", value: producerValue },
-      { label: "Includes", value: "Active mixes and voiceovers in period" },
+      {
+        label: "Includes",
+        value: sendPeriod.includePaid
+          ? "Unpaid and paid mixes and voiceovers in period"
+          : "Unpaid mixes and voiceovers in period",
+      },
       { label: "Sort", value: sortLabel },
       {
         label: "Files",
@@ -903,6 +908,11 @@ export function PayrollSendPanel({
               <div className="min-w-0">
                 <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-brand-ink-tertiary">
                   Results for {sendPeriodModeLabel(sendPeriod)} only
+                  {sendPeriod.mode === "year"
+                    ? sendPeriod.includePaid
+                      ? " · unpaid and paid mixes"
+                      : " · unpaid mixes"
+                    : ""}
                 </p>
                 <div className="mt-0.5 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
                   {periodWeekLines.map((line) => (

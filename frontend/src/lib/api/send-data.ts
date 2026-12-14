@@ -17,7 +17,11 @@ export type SendProducerSummary = {
 export async function fetchSendProducersApi(
   kind: SendKind,
   ranges: readonly { start: string; end: string }[],
-  opts: { search?: string; includeUnassigned?: boolean } = {}
+  opts: {
+    search?: string;
+    includeUnassigned?: boolean;
+    includePaid?: boolean;
+  } = {}
 ): Promise<SendProducerSummary[]> {
   const qs = new URLSearchParams({ kind });
   if (ranges.length > 0) {
@@ -25,6 +29,7 @@ export async function fetchSendProducersApi(
   }
   if (opts.search?.trim()) qs.set("search", opts.search.trim());
   if (opts.includeUnassigned) qs.set("include_unassigned", "true");
+  if (opts.includePaid) qs.set("include_paid", "true");
   const res = await apiClient.get<{ producers: SendProducerSummary[] }>(
     `/api/send/producers?${qs}`
   );
@@ -36,7 +41,9 @@ type RowsKind = "payroll" | "schedule" | "schedule_orders";
 /** Every row of one producer, page by page, each page carrying its orders. */
 export async function fetchSendRowsApi(
   kind: RowsKind,
-  producerKey: string
+  producerKey: string,
+  /** Also return paid mixes completed on or after this day. */
+  opts: { paidSince?: string } = {}
 ): Promise<{ records: MTDRecord[]; orders: Order[] }> {
   const records: MTDRecord[] = [];
   const orders: Order[] = [];
@@ -44,6 +51,10 @@ export async function fetchSendRowsApi(
   do {
     const qs = new URLSearchParams({ kind, producer: producerKey });
     if (token) qs.set("page_token", token);
+    if (opts.paidSince) {
+      qs.set("include_paid", "true");
+      qs.set("paid_since", opts.paidSince);
+    }
     const page: {
       mtd: BackendMTDRecord[];
       orders: BackendOrder[];

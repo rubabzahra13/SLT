@@ -77,16 +77,24 @@ export function SendStatementsPeriodModal({
   const [mode, setMode] = useState<SendPeriodMode>("two_weeks");
   const [week1, setWeek1] = useState<StatementDateRange>(emptyRange);
   const [week2, setWeek2] = useState<StatementDateRange>(emptyRange);
+  const [includePaid, setIncludePaid] = useState(false);
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
+  // Reset only on opening. The page passes a new onClose on every render, which
+  // used to snap the choices back while the user was still picking.
   useEffect(() => {
     if (!open) return;
     setMode("two_weeks");
     setWeek1(emptyRange());
     setWeek2(emptyRange());
+    setIncludePaid(false);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKeyDown = (event: KeyboardEvent) => {
@@ -115,7 +123,7 @@ export function SendStatementsPeriodModal({
 
   const confirm = () => {
     if (mode === "year") {
-      onConfirm({ mode: "year", ranges: yearRanges });
+      onConfirm({ mode: "year", ranges: yearRanges, includePaid });
       return;
     }
     if (!rangeValid(week1) || !rangeValid(week2)) return;
@@ -233,9 +241,53 @@ export function SendStatementsPeriodModal({
                 {yearLabel}
               </p>
               <p className="mt-1 text-[11px] leading-relaxed text-brand-ink-secondary">
-                Statements cover January 1 of the current calendar year through
-                today’s date.
+                Mixes completed from January 1 of this year through today.
               </p>
+              <fieldset className="mt-3 space-y-2">
+                <legend className="text-[12px] font-semibold text-brand-ink">
+                  Which mixes should be included?
+                </legend>
+                {(
+                  [
+                    {
+                      value: false,
+                      title: "Unpaid mixes only",
+                      hint: "Mixes on Payroll that you have not marked as paid.",
+                    },
+                    {
+                      value: true,
+                      title: "Unpaid and paid mixes",
+                      hint: "Also adds mixes you already marked as paid (now in Archive).",
+                    },
+                  ] as const
+                ).map((option) => (
+                  <label
+                    key={option.title}
+                    className={clsx(
+                      "flex cursor-pointer items-start gap-2.5 rounded-xl border bg-white px-3 py-2.5 transition",
+                      includePaid === option.value
+                        ? "border-brand-orange/40 ring-1 ring-inset ring-brand-orange/25"
+                        : "border-brand-line/55 hover:border-brand-line"
+                    )}
+                  >
+                    <input
+                      type="radio"
+                      name="statement-year-mixes"
+                      checked={includePaid === option.value}
+                      onChange={() => setIncludePaid(option.value)}
+                      className="mt-0.5 accent-brand-orange"
+                    />
+                    <span>
+                      <span className="block text-[13px] font-semibold text-brand-ink">
+                        {option.title}
+                      </span>
+                      <span className="mt-0.5 block text-[11px] leading-relaxed text-brand-ink-secondary">
+                        {option.hint}
+                      </span>
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
             </div>
           )}
         </div>

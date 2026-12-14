@@ -12,6 +12,8 @@ export type SendPeriodSelection = {
   mode: SendPeriodMode;
   /** Year: one range. Two weeks: two ranges (union; gap excluded). */
   ranges: StatementDateRange[];
+  /** Year only: also count mixes already marked paid (now in Archive). */
+  includePaid?: boolean;
 };
 
 /** @deprecated Prefer SendPeriodSelection — kept for any leftover imports. */
@@ -283,7 +285,9 @@ export function sendPeriodLabel(
   if (!selection?.ranges?.length) return "Select period";
   if (selection.mode === "year") {
     const r = selection.ranges[0];
-    return formatCompactDateRange(r.start, r.end);
+    const range = formatCompactDateRange(r.start, r.end);
+    // Said in the email, subject and file header, so paid lines are no surprise.
+    return selection.includePaid ? `${range} (including paid mixes)` : range;
   }
   return selection.ranges
     .map((r, i) => `Week ${i + 1} ${formatCompactDateRange(r.start, r.end)}`)

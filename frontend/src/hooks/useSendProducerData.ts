@@ -22,17 +22,35 @@ const NONE: SendProducerData = { records: [], orders: [] };
  */
 export function useSendProducerData(
   kind: SendKind,
-  ranges: readonly { start: string; end: string }[] | null
+  ranges: readonly { start: string; end: string }[] | null,
+  /** Statements: also load paid mixes completed on or after this day. */
+  paidSince?: string
 ) {
   const enabled = ranges !== null;
+  const dataKey = paidSince ?? "";
   const rangesKey = (ranges ?? []).map((r) => `${r.start}_${r.end}`).join(",");
-  const [summaries, setSummaries] = useState<SendProducerSummary[] | null>(null);
+  const [loadedList, setLoadedList] = useState<{
+    key: string;
+    list: SendProducerSummary[];
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [version, setVersion] = useState(0);
   const loadedRef = useRef(new Map<string, SendProducerData>());
   const inflightRef = useRef(new Map<string, Promise<SendProducerData>>());
   const failedRef = useRef(new Map<string, string>());
+  const dataKeyRef = useRef(dataKey);
+  // Loaded rows either include paid mixes or do not: never mix the two. New
+  // maps (not clear()) so a late reply for the old choice cannot land in them.
+  if (dataKeyRef.current !== dataKey) {
+    dataKeyRef.current = dataKey;
+    loadedRef.current = new Map();
+    inflightRef.current = new Map();
+    failedRef.current = new Map();
+  }
+  const listKey = `${rangesKey}|${dataKey}`;
+  // Never show the previous choice's list while the new one loads.
+  const summaries = loadedList?.key === listKey ? loadedList.list : null;
 
   // Rows are not period-filtered on the server, so they survive a new period.
   // Leaving the page drops them: the next visit reads fresh data.
@@ -41,18 +59,20 @@ export function useSendProducerData(
     loadedRef.current = new Map();
     inflightRef.current = new Map();
     failedRef.current = new Map();
-    setSummaries(null);
+    setLoadedList(null);
     setVersion((v) => v + 1);
   }, [enabled]);
 
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    setSummaries(null);
+    setLoadedList(null);
     setError(null);
-    fetchSendProducersApi(kind, ranges ?? []).then(
+    fetchSendProducersApi(kind, ranges ?? [], {
+      includePaid: Boolean(paidSince),
+    }).then(
       (list) => {
-        if (!cancelled) setSummaries(list);
+        if (!cancelled) setLoadedList({ key: listKey, list });
       },
       (err) => {
         if (!cancelled) {
@@ -64,7 +84,7 @@ export function useSendProducerData(
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by rangesKey
-  }, [enabled, kind, rangesKey, attempt]);
+  }, [enabled, kind, rangesKey, dataKey, attempt]);
 
   const keyByName = useMemo(
     () => new Map((summaries ?? []).map((s) => [s.name, s.key])),
@@ -80,10 +100,14 @@ export function useSendProducerData(
       const key = keyByName.get(name);
       // Not in the server list (e.g. voiceovers only): no mixes to load.
       if (!key) return Promise.resolve(NONE);
+      // This request's own maps, so it cannot write into a newer choice's.
+      const loaded = loadedRef.current;
+      const inflight = inflightRef.current;
+      const failed = failedRef.current;
       const job = (async () => {
         const parts =
           kind === "payroll"
-            ? [await fetchSendRowsApi("payroll", key)]
+            ? [await fetchSendRowsApi("payroll", key, { paidSince })]
             : await Promise.all([
                 fetchSendRowsApi("schedule", key),
                 fetchSendRowsApi("schedule_orders", key),
@@ -99,19 +123,19 @@ export function useSendProducerData(
           }
         }
         const data = { records, orders };
-        loadedRef.current.set(name, data);
-        failedRef.current.delete(name);
+        loaded.set(name, data);
+        failed.delete(name);
         return data;
       })();
-      inflightRef.current.set(name, job);
+      inflight.set(name, job);
       job.then(
         () => {
-          inflightRef.current.delete(name);
+          inflight.delete(name);
           setVersion((v) => v + 1);
         },
         (err) => {
-          inflightRef.current.delete(name);
-          failedRef.current.set(
+          inflight.delete(name);
+          failed.set(
             name,
             err instanceof Error ? err.message : "Request failed."
           );
@@ -120,7 +144,7 @@ export function useSendProducerData(
       );
       return job;
     },
-    [keyByName, kind]
+    [keyByName, kind, paidSince]
   );
 
   const requestProducers = useCallback(
@@ -150,7 +174,7 @@ export function useSendProducerData(
       ready: new Set(all.map(([name]) => name)),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- version tracks the ref
-  }, [version]);
+  }, [version, dataKey]);
 
   // Names the server does not list (voiceovers only) have no mixes to wait for.
   const isReady = useCallback(
@@ -162,7 +186,7 @@ export function useSendProducerData(
   const dataFor = useCallback(
     (name: string): SendProducerData | undefined => loadedRef.current.get(name),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- version tracks the ref
-    [version]
+    [version, dataKey]
   );
 
   const counts = useMemo(

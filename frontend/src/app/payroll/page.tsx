@@ -46,7 +46,10 @@ import {
 } from "@/components/mtd/MTDTableFilters";
 import { DataTable, type Column } from "@/components/ui/DataTable";
 import { Avatar } from "@/components/ui/Avatar";
-import { fetchVoiceoverAddonsApi } from "@/lib/api/payroll-addons";
+import {
+  fetchPaidStatementAddonsApi,
+  fetchVoiceoverAddonsApi,
+} from "@/lib/api/payroll-addons";
 import { TruncatedText } from "@/components/ui/TruncatedText";
 import { Tabs } from "@/components/ui/Tabs";
 import { magentoPackageBoardLabel } from "@/components/mtd/PackageTypeField";
@@ -270,6 +273,7 @@ export default function PayrollPage() {
     updateMTD,
     removeMTDRecord,
     removeMTDRecordsBulk,
+    markMTDRecordsPaid,
     ensurePayrollLinkedAddonsLoaded,
     ensureAddonsForMtdIdsLoaded,
     ensureVoiceoverAddonsLoaded,
@@ -703,10 +707,38 @@ export default function PayrollPage() {
   const sourceRecords =
     pageTab === "archive" ? sortedArchivedPayrollRecords : payrollRecords;
 
+  /** Set while a mark-as-paid save is running. */
+  const [markingPaid, setMarkingPaid] = useState<{
+    name: string;
+    count: number;
+  } | null>(null);
+  const markingPaidRef = useRef(false);
+
+  /** Saves every mix in one request; the screen changes only once it is in. */
   const markPaidMany = useCallback(
-    (recs: MTDRecord[], toastLabel?: string) => {
-      if (isViewOnly || recs.length === 0) return;
-      const paidPatch = patchMarkPayrollPaid();
+    async (recs: MTDRecord[], toastLabel?: string): Promise<boolean> => {
+      if (isViewOnly || recs.length === 0 || markingPaidRef.current) {
+        return false;
+      }
+      setMarkPaidRecord(null);
+      setMarkPaidGroup(null);
+      markingPaidRef.current = true;
+      setMarkingPaid({ name: toastLabel?.trim() || "", count: recs.length });
+      let paidAt: string;
+      try {
+        paidAt = await markMTDRecordsPaid(recs);
+      } catch (err) {
+        addAlert({
+          tone: "error",
+          title: "Could not confirm mark as paid",
+          message: `${err instanceof Error ? err.message : "Please try again."} Refresh to see what was saved.`,
+        });
+        return false;
+      } finally {
+        markingPaidRef.current = false;
+        setMarkingPaid(null);
+      }
+      const paidPatch = { ...patchMarkPayrollPaid(), paidAt };
       const orderMap = new Map(allOrders.map((order) => [order.id, order]));
       const paidRows = recs.map((rec) => ({ ...rec, ...paidPatch }));
 
@@ -754,11 +786,6 @@ export default function PayrollPage() {
         });
       }
 
-      for (const rec of recs) {
-        // Pass board row as seed — Payroll is board-first; AppState mtdRecords
-        // may be empty, and without seed updateMTD skips the paidAt PATCH.
-        void updateMTD(rec.id, paidPatch, rec);
-      }
       syncPayrollBadgeFromCache();
 
       const producerLabel = toastLabel?.trim() || "";
@@ -782,15 +809,20 @@ export default function PayrollPage() {
             : `${recs.length} ${mixNoun} marked as paid and moved to Archive.`,
       });
       // Stay on Payroll — toast only (no Archive tab jump).
-      setMarkPaidRecord(null);
-      setMarkPaidGroup(null);
+      return true;
     },
-    [isViewOnly, updateMTD, allOrders, syncPayrollBadgeFromCache, addAlert]
+    [
+      isViewOnly,
+      markMTDRecordsPaid,
+      allOrders,
+      syncPayrollBadgeFromCache,
+      addAlert,
+    ]
   );
 
   const markPaid = useCallback(
     (rec: MTDRecord) => {
-      markPaidMany([rec]);
+      void markPaidMany([rec]);
     },
     [markPaidMany]
   );
@@ -1851,20 +1883,27 @@ export default function PayrollPage() {
 
   // Send: unpaid board mixes + VOs, clipped to confirmed period ranges (union).
   // Producer list first; each producer's rows load when opened or sent.
+  // 1-year "unpaid and paid": the first day of the period, else undefined.
+  const sendPaidSince = sendPeriod?.includePaid
+    ? sendPeriod.ranges[0]?.start
+    : undefined;
   const sendData = useSendProducerData(
     "payroll",
-    pageTab === "send" && sendPeriod ? sendPeriod.ranges : null
+    pageTab === "send" && sendPeriod ? sendPeriod.ranges : null,
+    sendPaidSince
   );
   const statementError = sendData.error;
   const retryStatementData = sendData.retry;
   const sendPayrollRecords = useMemo(
     () =>
       sendData.records
-        .filter((r) => !r.paidAt && !optimisticPaidIds.has(r.id))
+        .filter(
+          (r) => sendPaidSince || (!r.paidAt && !optimisticPaidIds.has(r.id))
+        )
         .sort((a, b) =>
           (b.completedAt ?? "").localeCompare(a.completedAt ?? "")
         ),
-    [sendData.records, optimisticPaidIds]
+    [sendData.records, optimisticPaidIds, sendPaidSince]
   );
   const sendOrders = useMemo(() => {
     const byId = new Map(allOrders.map((o) => [o.id, o]));
@@ -1880,30 +1919,41 @@ export default function PayrollPage() {
     }
     return map;
   }, [sendOrders]);
-  const sendPayrollAddons = payrollAddons;
 
   // Statements must not be previewed or sent before rush, misc and voiceover
   // lines are in, or they would go out short.
-  const [sendExtras, setSendExtras] = useState<"loading" | "ready" | "error">(
-    "loading"
-  );
+  const [sendExtrasState, setSendExtrasState] = useState<{
+    key: string;
+    status: "loading" | "ready" | "error";
+    /** Paid-side lines. Kept out of shared state, like the Archive's. */
+    paid: PayrollAddon[];
+  }>({ key: "", status: "loading", paid: [] });
+  const sendExtrasKey = sendPaidSince ?? "";
+  const sendExtras =
+    sendExtrasState.key === sendExtrasKey ? sendExtrasState.status : "loading";
   const [sendExtrasAttempt, setSendExtrasAttempt] = useState(0);
   useEffect(() => {
+    const key = sendPaidSince ?? "";
+    const settle = (status: "loading" | "ready" | "error", paid: PayrollAddon[]) =>
+      setSendExtrasState({ key, status, paid });
     if (pageTab !== "send") {
-      setSendExtras("loading");
+      setSendExtrasState({ key: "", status: "loading", paid: [] });
       return;
     }
     let cancelled = false;
-    setSendExtras("loading");
+    settle("loading", []);
     Promise.all([
+      sendPaidSince
+        ? fetchPaidStatementAddonsApi(sendPaidSince)
+        : Promise.resolve([] as PayrollAddon[]),
       ensurePayrollLinkedAddonsLoaded(),
       ensureVoiceoverAddonsLoaded(),
     ]).then(
-      () => {
-        if (!cancelled) setSendExtras("ready");
+      ([paid]) => {
+        if (!cancelled) settle("ready", paid);
       },
       () => {
-        if (!cancelled) setSendExtras("error");
+        if (!cancelled) settle("error", []);
       }
     );
     return () => {
@@ -1911,10 +1961,17 @@ export default function PayrollPage() {
     };
   }, [
     pageTab,
+    sendPaidSince,
     sendExtrasAttempt,
     ensurePayrollLinkedAddonsLoaded,
     ensureVoiceoverAddonsLoaded,
   ]);
+  const sendPayrollAddons = useMemo(() => {
+    if (sendExtrasState.paid.length === 0) return payrollAddons;
+    const byId = new Map(payrollAddons.map((a) => [a.id, a]));
+    for (const addon of sendExtrasState.paid) byId.set(addon.id, addon);
+    return [...byId.values()];
+  }, [payrollAddons, sendExtrasState.paid]);
 
   const [hiddenStatementColumns, setHiddenStatementColumns] = useState<
     string[]
@@ -3015,6 +3072,12 @@ export default function PayrollPage() {
           </div>
         ) : pageTab === "view" ? (
           <div className="min-h-0 space-y-4">
+            {markingPaid ? (
+              <LoadingState
+                className="rounded-xl border border-brand-line/70 bg-brand-surface/60 py-4"
+                message={`Marking ${markingPaid.count} mix${markingPaid.count === 1 ? "" : "es"} as paid${markingPaid.name ? ` for ${markingPaid.name}` : ""}… Keep this page open.`}
+              />
+            ) : null}
             {payrollProducerGroups.length > 0 &&
             (showProducersPager || pagedPayrollProducerGroups.length > 1) ? (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand-line/70 bg-brand-surface/50 px-3 py-1.5">
@@ -3138,11 +3201,16 @@ export default function PayrollPage() {
                         group.rows.length +
                         group.voiceoverRows.length ===
                         0 ||
-                      markAllLoadingKey !== null
+                      markAllLoadingKey !== null ||
+                      markingPaid !== null
                         ? undefined
                         : () => void startMarkAllPaid(group.key, group.loadKey)
                     }
-                    moveAllDisabled={isViewOnly || markAllLoadingKey !== null}
+                    moveAllDisabled={
+                      isViewOnly ||
+                      markAllLoadingKey !== null ||
+                      markingPaid !== null
+                    }
                   >
                     {markAllLoadingKey === group.key ? (
                       <p className="px-1 pb-2 text-[12px] text-brand-ink-secondary">
@@ -3309,9 +3377,11 @@ export default function PayrollPage() {
           if (markPaidGroup) {
             const { rows, voiceoverIds, name } = markPaidGroup;
             setMarkPaidGroup(null);
-            if (rows.length > 0) markPaidMany(rows, name);
-            if (voiceoverIds.length > 0) {
-              void markVoiceoversPaid(voiceoverIds).then(
+            void (async () => {
+              // Mixes first: if they are not saved, leave voiceovers alone.
+              if (rows.length > 0 && !(await markPaidMany(rows, name))) return;
+              if (voiceoverIds.length === 0) return;
+              await markVoiceoversPaid(voiceoverIds).then(
                 () => {
                   if (rows.length === 0) {
                     addAlert({
@@ -3329,7 +3399,7 @@ export default function PayrollPage() {
                   });
                 }
               );
-            }
+            })();
             return;
           }
           if (markPaidRecord) markPaid(markPaidRecord);

@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -64,16 +64,32 @@ def _addon_id_clauses(mtd_ids: list, order_ids: list):
     return or_(*clauses)
 
 
-def _payroll_linked_filter(db: Session, *, unpaid_only: bool):
+def _payroll_linked_filter(
+    db: Session,
+    *,
+    unpaid_only: bool,
+    paid_only: bool = False,
+    completed_since: Optional[date] = None,
+):
     """Rush/misc bound to payroll mixes.
 
     unpaid_only=True → ready-for-payout board only (not paid archive history).
+    paid_only=True → paid mixes only, optionally completed since a day.
     """
     query = db.query(MTDRecord.id, MTDRecord.order_id).filter(
         MTDRecord.in_payroll.is_(True)
     )
     if unpaid_only:
         query = query.filter(MTDRecord.paid_at.is_(None))
+    if paid_only:
+        query = query.filter(MTDRecord.paid_at.isnot(None))
+    if completed_since is not None:
+        start = datetime.combine(
+            completed_since - timedelta(days=1), time.min, timezone.utc
+        )
+        query = query.filter(
+            or_(MTDRecord.completed_at.is_(None), MTDRecord.completed_at >= start)
+        )
     rows = query.all()
     return _addon_id_clauses(
         [row.id for row in rows],
@@ -174,7 +190,8 @@ def list_payroll_addons(
         None,
         description=(
             "unpaid_linked = rush/misc for unpaid payroll only; "
-            "payroll_linked = alias for unpaid_linked"
+            "payroll_linked = alias for unpaid_linked; "
+            "paid_linked = rush/misc for paid (archived) mixes"
         ),
     ),
     mtd_ids: str | None = Query(
@@ -189,6 +206,9 @@ def list_payroll_addons(
     ),
     # false = still to be paid; true = Payroll Archive.
     paid: bool = False,
+    completed_since: date | None = Query(
+        None, description="paid_linked only: mixes completed on or after this day"
+    ),
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
@@ -213,6 +233,16 @@ def list_payroll_addons(
         query = query.filter(
             PayrollAddon.addon_type.in_(_ROW_LINKED_TYPES),
             _payroll_linked_filter(db, unpaid_only=True),
+        )
+    elif scope_key == "paid_linked":
+        query = query.filter(
+            PayrollAddon.addon_type.in_(_ROW_LINKED_TYPES),
+            _payroll_linked_filter(
+                db,
+                unpaid_only=False,
+                paid_only=True,
+                completed_since=completed_since,
+            ),
         )
     elif type_key:
         if type_key not in _ADDON_TYPES:

@@ -95,6 +95,7 @@ export function statementPeriodKey(selection: SendPeriodSelection): string {
     compactIso(range.start),
     compactIso(range.end),
   ]);
+  if (selection.includePaid) parts.push("paid");
   return [prefix, ...parts].join("_").slice(0, 64);
 }
 
@@ -103,7 +104,8 @@ export function statementPeriodFileSlug(selection: SendPeriodSelection): string 
   const first = selection.ranges[0];
   const last = selection.ranges[selection.ranges.length - 1];
   if (!first?.start || !last?.end) return todayIso();
-  return `${first.start}_to_${last.end}`;
+  const paid = selection.includePaid ? "_including_paid" : "";
+  return `${first.start}_to_${last.end}${paid}`;
 }
 
 /** Deterministic zip timestamp so unchanged statements hash the same. */

@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime, timezone
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
@@ -55,6 +56,18 @@ class MtdBulkDeleteRequest(BaseModel):
 class MtdBulkDeleteResponse(BaseModel):
     deleted: int
     missing: int
+
+
+class MtdMarkPaidRequest(BaseModel):
+    ids: list[str] = Field(..., min_length=1, max_length=20000)
+
+
+class MtdMarkPaidResponse(BaseModel):
+    """paid = ids now paid (including already paid); missing = not found."""
+
+    paid: int
+    missing: int
+    paid_at: datetime
 
 
 router = APIRouter()
@@ -452,6 +465,87 @@ def _bulk_delete_mtd_rows(db: Session, ids: list[uuid.UUID]) -> int:
             synchronize_session=False
         )
     return int(deleted or 0)
+
+
+def _mark_mtd_rows_paid(
+    db: Session, ids: list[uuid.UUID], paid_at: datetime
+) -> int:
+    """Set-based "mark as paid". Returns how many of the ids exist.
+
+    The caller commits once, so the whole request is saved or none of it is.
+    Rows already paid keep their original date.
+    """
+    rows = (
+        db.query(
+            MTDRecord.id,
+            MTDRecord.order_id,
+            MTDRecord.completed_at,
+            MTDRecord.paid_at,
+            Order.assigned_producer_id,
+            Order.assigned_producer,
+            Order.mix_end_date,
+        )
+        .outerjoin(Order, Order.id == MTDRecord.order_id)
+        .filter(or_(MTDRecord.id.in_(ids), MTDRecord.order_id.in_(ids)))
+        .all()
+    )
+    due = [row for row in rows if row.paid_at is None]
+    if not due:
+        return len(rows)
+
+    db.query(MTDRecord).filter(
+        MTDRecord.id.in_([row.id for row in due]), MTDRecord.paid_at.is_(None)
+    ).update(
+        {
+            MTDRecord.paid_at: paid_at,
+            MTDRecord.in_payroll: True,
+            MTDRecord.status: "completed",
+            MTDRecord.record_status: "Completed",
+        },
+        synchronize_session=False,
+    )
+    order_ids = [row.order_id for row in due if row.order_id]
+    if order_ids:
+        db.query(Order).filter(Order.id.in_(order_ids)).update(
+            {Order.status: "completed"}, synchronize_session=False
+        )
+
+    # One stale mark per producer and month, not one per mix.
+    slots = {}
+    for row in due:
+        when = row.completed_at or row.mix_end_date
+        key = (row.assigned_producer_id, row.assigned_producer, str(when)[:7])
+        slots.setdefault(key, (row, when))
+    for row, when in slots.values():
+        mark_statement_month_stale(
+            db,
+            entry_id=str(row.id),
+            action="paid",
+            when=when,
+            producer_id=row.assigned_producer_id,
+            producer_key=row.assigned_producer,
+        )
+    return len(rows)
+
+
+@router.post("/mtd/mark-paid", response_model=MtdMarkPaidResponse)
+def mark_mtd_records_paid(
+    payload: MtdMarkPaidRequest,
+    db: Session = Depends(get_db),
+    _: None = Depends(require_full_access),
+):
+    """Move many payroll mixes to the Archive in one all-or-nothing request."""
+    ids = _parse_mtd_uuids(payload.ids)
+    paid_at = datetime.now(timezone.utc)
+    found = _mark_mtd_rows_paid(db, ids, paid_at) if ids else 0
+    db.commit()
+
+    from app.services.form_chip_cache import invalidate_order_read_caches
+
+    invalidate_order_read_caches()
+    return MtdMarkPaidResponse(
+        paid=found, missing=max(0, len(ids) - found), paid_at=paid_at
+    )
 
 
 @router.post("/mtd/bulk-delete", response_model=MtdBulkDeleteResponse)

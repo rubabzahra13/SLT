@@ -297,6 +297,20 @@ export async function deleteMTDRecordsBulkApi(
   return { deleted, missing };
 }
 
+/**
+ * Marks many payroll mixes as paid in one all-or-nothing request. Returns the
+ * paid date the server saved.
+ */
+export async function markMtdPaidApi(ids: string[]): Promise<string> {
+  const res = await apiClient.post<{ paid_at: string; missing: number }>(
+    "/api/mtd/mark-paid",
+    { ids },
+    // Thousands of rows take longer than a normal save.
+    { timeoutMs: 90_000 }
+  );
+  return res.paid_at;
+}
+
 export interface CreateManualSchedulePayload {
   category: string;
   subcategory?: string | null;

@@ -96,7 +96,9 @@ import {
 } from "@/lib/producers";
 import { normalizeDiscountCode } from "@/lib/discount-codes";
 import { isOutsourcedRecord } from "@/lib/mtd-filters";
-import { mergeLocalMtdRecordFields } from "@/lib/mtd-completion";
+import {
+  patchMarkPayrollPaid,
+  mergeLocalMtdRecordFields } from "@/lib/mtd-completion";
 import { mergeIncomingOrderReassignFields } from "@/lib/order-reassign";
 import { pickInvoice } from "@/lib/invoice";
 import { orderPatchFromMTD } from "@/lib/mtd-order-sync";
@@ -139,6 +141,7 @@ import {
   updateMTDRecordApi,
   deleteMTDRecordApi,
   deleteMTDRecordsBulkApi,
+  markMtdPaidApi,
   createDiscountCodeApi,
   updateDiscountCodeApi,
   deleteDiscountCodeApi,
@@ -217,6 +220,8 @@ type AppStateContextValue = {
   removeMTDRecord: (id: string) => Promise<void>;
   /** Lean bulk archive delete — one API round-trip per ≤100 ids. */
   removeMTDRecordsBulk: (ids: string[]) => Promise<{ deleted: number; missing: number }>;
+  /** Saves first, then updates the screen. Throws when nothing was saved. */
+  markMTDRecordsPaid: (records: MTDRecord[]) => Promise<string>;
   updateOrder: (
     id: string,
     patch: Partial<Order>,
@@ -2749,6 +2754,33 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [isViewOnly, notifySaveError]
+  );
+
+  const markMTDRecordsPaid = useCallback(
+    async (records: MTDRecord[]): Promise<string> => {
+      if (isViewOnly) {
+        throw new Error("View-only accounts cannot mark mixes as paid.");
+      }
+      const paidAt = await markMtdPaidApi(
+        records.map((r) => r.uuid || r.id)
+      );
+      mtdMutatedAtRef.current = Date.now();
+      ordersMutatedAtRef.current = Date.now();
+      const patch = { ...patchMarkPayrollPaid(), paidAt };
+      for (const rec of records) {
+        patchMtdBoardRecordInCaches(rec.uuid || rec.id, patch, rec);
+      }
+      const paid = new Set(records.flatMap((r) => (r.uuid ? [r.id, r.uuid] : [r.id])));
+      setMtdRecords((prev) => {
+        const next = prev.map((r) =>
+          paid.has(r.id) || (r.uuid && paid.has(r.uuid)) ? { ...r, ...patch } : r
+        );
+        writeTimedCache(CACHE_MTD_KEY, next);
+        return next;
+      });
+      return paidAt;
+    },
+    [isViewOnly]
   );
 
   const removeMTDRecordsBulk = useCallback(
@@ -5534,6 +5566,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       updateMTD,
       removeMTDRecord,
       removeMTDRecordsBulk,
+      markMTDRecordsPaid,
       updateOrder,
       deleteOrder,
       setSecretMenuPrices,
@@ -5598,6 +5631,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       updateMTD,
       removeMTDRecord,
       removeMTDRecordsBulk,
+      markMTDRecordsPaid,
       updateOrder,
       deleteOrder,
       setSecretMenuPrices,

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -17,7 +17,12 @@ from sqlalchemy import and_, exists, func, or_
 from sqlalchemy.orm import Session
 
 from app.api.auth import get_current_user
-from app.api.mtd import _mtd_load_options, _mtd_payroll_unpaid_filter, _serialize_mtd
+from app.api.mtd import (
+    _mtd_archive_filter,
+    _mtd_load_options,
+    _mtd_payroll_unpaid_filter,
+    _serialize_mtd,
+)
 from app.api.mtd_board import _board_timestamp
 from app.api.orders import _serialize_order
 from app.api.orders_board import _assigned_expr, _flagged_expr
@@ -94,6 +99,24 @@ def _open_mtd_filter():
         MTDRecord.completed_at.is_(None),
         MTDRecord.paid_at.is_(None),
     )
+
+
+def _payroll_send_filter(include_paid: bool, paid_since: date | None):
+    """Unpaid payroll mixes; with include_paid, also ones already marked paid.
+
+    paid_since bounds the paid side by completed date, so years of Archive are
+    not read for a this-year statement. The two sides never overlap.
+    """
+    unpaid = and_(*_mtd_payroll_unpaid_filter())
+    if not include_paid:
+        return unpaid
+    paid = [_mtd_archive_filter()]
+    if paid_since is not None:
+        start = datetime.combine(paid_since - timedelta(days=1), time.min, timezone.utc)
+        paid.append(
+            or_(MTDRecord.completed_at.is_(None), MTDRecord.completed_at >= start)
+        )
+    return or_(unpaid, and_(*paid))
 
 
 def _not_blank(column):
@@ -180,6 +203,7 @@ def send_producers(
     ranges: str | None = None,
     search: str | None = None,
     include_unassigned: bool = False,
+    include_paid: bool = False,
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
@@ -187,10 +211,11 @@ def send_producers(
     periods = _parse_ranges(ranges)
     rows: list[tuple] = []
     if kind == "payroll":
-        unpaid = list(_mtd_payroll_unpaid_filter())
+        since = min((start for start, _end in periods), default=None)
+        wanted = [_payroll_send_filter(include_paid, since)]
         matches = _search_filter(search)
         if matches is not None:
-            unpaid.append(matches)
+            wanted.append(matches)
         for pid, text, completed, start, end in (
             db.query(
                 Order.assigned_producer_id,
@@ -201,7 +226,7 @@ def send_producers(
             )
             .select_from(MTDRecord)
             .join(Order, MTDRecord.order_id == Order.id)
-            .filter(*unpaid)
+            .filter(*wanted)
         ):
             day_start = _day(completed) or _day(start)
             day_end = _day(completed) or _day(end) or _day(start)
@@ -277,12 +302,15 @@ def send_rows(
     page_size: int = Query(ROWS_PAGE_SIZE, ge=1, le=500),
     page_token: str | None = Depends(page_token_query),
     search: str | None = None,
+    include_paid: bool = False,
+    paid_since: date | None = None,
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
     """One page of a producer's rows, with the orders they need, in one call.
 
-    payroll: unpaid payroll mixes. schedule: open MTD mixes.
+    payroll: unpaid payroll mixes (and paid ones with include_paid).
+    schedule: open MTD mixes.
     schedule_orders: assigned Orders-tab mixes that have no MTD row yet.
     """
     who = _producer_filter(db, producer)
@@ -303,7 +331,7 @@ def send_rows(
     )
     order_by: dict[str, Any] = {}
     if kind == "payroll":
-        query = query.filter(*_mtd_payroll_unpaid_filter())
+        query = query.filter(_payroll_send_filter(include_paid, paid_since))
         matches = _search_filter(search)
         if matches is not None:
             query = query.filter(matches)

@@ -136,7 +136,28 @@ export async function fetchVoiceoverAddonsApi(
     token,
     addonType: "voiceover",
     paid: opts?.paid,
+    // One request, not a chain of small pages.
+    pageSize: 500,
   });
+}
+
+/**
+ * The add-on lines that only the paid side of a statement needs: paid
+ * voiceovers, and rush/misc on mixes already marked paid.
+ */
+export async function fetchPaidStatementAddonsApi(
+  completedSince: string
+): Promise<PayrollAddon[]> {
+  const pageSize = 500;
+  const [voiceovers, linked] = await Promise.all([
+    fetchPayrollAddonsScopedApi({ addonType: "voiceover", paid: true, pageSize }),
+    fetchAllListPages<BackendPayrollAddon>(
+      `/api/payroll-addons?scope=paid_linked&completed_since=${completedSince}`,
+      "payroll_addons",
+      { pageSize }
+    ),
+  ]);
+  return [...voiceovers, ...linked.map(normalizePayrollAddon)];
 }
 
 export async function markVoiceoversPaidApi(ids: string[]): Promise<void> {

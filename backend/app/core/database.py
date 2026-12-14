@@ -51,11 +51,13 @@ def _build_engine() -> Engine:
                 pool_pre_ping=True,
                 connect_args=_PG_CONNECT_ARGS,
             )
+        # Local server only (Vercel returns above). One Payroll screen runs about
+        # ten requests at once, and the Magento poller holds a connection too.
         return create_engine(
             url,
             pool_pre_ping=True,
-            pool_size=_int_env("DB_POOL_SIZE", 5),
-            max_overflow=_int_env("DB_MAX_OVERFLOW", 5),
+            pool_size=_int_env("DB_POOL_SIZE", 10),
+            max_overflow=_int_env("DB_MAX_OVERFLOW", 10),
             pool_timeout=_int_env("DB_POOL_TIMEOUT", 10),
             pool_recycle=_int_env("DB_POOL_RECYCLE", 300),
             connect_args=_PG_CONNECT_ARGS,
