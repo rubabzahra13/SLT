@@ -1669,7 +1669,7 @@ export function ProducerAvailabilityModal({
           </div>
 
           {activeTab === "schedule" ? (
-            <>
+            <fieldset disabled={readOnly} className="min-w-0">
           <p className="text-[13px] font-semibold text-brand-ink">
             Regular work days
           </p>
@@ -1714,10 +1714,15 @@ export function ProducerAvailabilityModal({
                 </p>
                 <p className="mt-0.5 text-[12px] text-brand-ink-tertiary">
                   Days outside their regular work week.
-                  <br />
-                  Click the × on a date to cancel that extra day.
+                  {!readOnly ? (
+                    <>
+                      <br />
+                      Click the × on a date to cancel that extra day.
+                    </>
+                  ) : null}
                 </p>
               </div>
+              {!readOnly ? (
               <button
                 ref={extraDayButtonRef}
                 type="button"
@@ -1733,6 +1738,7 @@ export function ProducerAvailabilityModal({
                 <CalendarPlus className="h-3.5 w-3.5" strokeWidth={2.5} />
                 Add day
               </button>
+              ) : null}
               <ExtraDayPicker
                 open={extraDayPickerOpen}
                 onClose={() => setExtraDayPickerOpen(false)}
@@ -1775,7 +1781,7 @@ export function ProducerAvailabilityModal({
               </ul>
             )}
           </div>
-            </>
+            </fieldset>
           ) : null}
 
           {activeTab === "leave" ? (
@@ -1787,7 +1793,7 @@ export function ProducerAvailabilityModal({
                   Off days
                 </p>
               </div>
-              {!showTimeOffForm ? (
+              {!showTimeOffForm && !readOnly ? (
                 <button
                   type="button"
                   onClick={openTimeOffForm}
@@ -1845,7 +1851,7 @@ export function ProducerAvailabilityModal({
               )}
             </div>
 
-            {showTimeOffForm ? (
+            {showTimeOffForm && !readOnly ? (
             <div className="mt-3 overflow-visible rounded-2xl border border-dashed border-brand-blue/35 bg-brand-blue-soft/20">
               <div className="flex items-center justify-between px-3 py-2">
                 <p className="text-[11px] font-bold uppercase tracking-[0.06em] text-brand-blue-deep">
@@ -2215,7 +2221,7 @@ export function ProducerAvailabilityModal({
           ) : null}
 
           {activeTab === "limit" ? (
-            <>
+            <fieldset disabled={readOnly} className="min-w-0">
           <div>
             <p className="text-[13px] font-semibold text-brand-ink">
               Daily limits
@@ -2368,7 +2374,7 @@ export function ProducerAvailabilityModal({
               </div>
             </div>
           </div>
-            </>
+            </fieldset>
           ) : null}
         </div>
       </div>

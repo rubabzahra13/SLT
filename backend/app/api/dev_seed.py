@@ -7,10 +7,11 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
+from app.api.auth import require_full_access
 from app.core.database import SessionLocal
 from app.models.mtd_record import MTDRecord
 from app.models.order import Order
@@ -26,7 +27,7 @@ def _local_only() -> None:
         )
 
 
-@router.post("/dev/seed-payroll-test")
+@router.post("/dev/seed-payroll-test", dependencies=[Depends(require_full_access)])
 def seed_payroll_test():
     """Put a few unpaid mixes on Payroll for local UI testing."""
     _local_only()

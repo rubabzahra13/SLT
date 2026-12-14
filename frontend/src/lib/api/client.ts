@@ -82,6 +82,26 @@ function authHeaderFromStorage(): string {
   return "Bearer token-usr-megan";
 }
 
+/** POSTs a view-only session may still send: none of them change data. */
+const VIEW_ONLY_ALLOWED_POSTS = new Set([
+  "/api/auth/login",
+  "/api/auth/logout",
+  "/api/pricing/calculate",
+]);
+
+export const VIEW_ONLY_MESSAGE =
+  "Permission denied: View Only accounts cannot modify data";
+
+function isViewOnlySession(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const raw = localStorage.getItem("slt_auth_session");
+    return Boolean(raw) && JSON.parse(raw!)?.user?.access_level === "View Only";
+  } catch {
+    return false;
+  }
+}
+
 async function requestOnce<T>(
   endpoint: string,
   options: RequestInit,
@@ -194,6 +214,12 @@ async function request<T>(
   }
   if (method === "GET" || method === "HEAD") {
     return requestWithRetry<T>(endpoint, options, method);
+  }
+  if (
+    isViewOnlySession() &&
+    !(method === "POST" && VIEW_ONLY_ALLOWED_POSTS.has(endpoint.split("?")[0]))
+  ) {
+    throw new ApiClientError(VIEW_ONLY_MESSAGE, 403);
   }
   invalidateInflightGets();
   try {

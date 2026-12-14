@@ -22,6 +22,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isWelcomePage = pathname === "/welcome";
   const isAuthCanvasPage = isLoginPage || isWelcomePage;
 
+  // Settings is admin-only; view-only accounts are sent back to the dashboard.
+  const isBlockedPage = isViewOnly && Boolean(pathname?.startsWith("/settings"));
+
+  useEffect(() => {
+    if (isBlockedPage) router.replace("/");
+  }, [isBlockedPage, router]);
+
   useEffect(() => {
     if (!isLoading && !isAuthenticated && !isAuthCanvasPage) {
       router.replace("/login");
@@ -99,7 +106,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           className="app-canvas flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
           style={{ minHeight: 0 }}
         >
-          {children}
+          {isBlockedPage ? null : children}
         </main>
       </div>
     </>

@@ -13,8 +13,10 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.api.auth import require_full_access
 from app.core.database import get_db
 from app.models.order import Order
+from app.models.user import User
 from app.models.mtd_record import MTDRecord
 from app.schemas.pricing import (
     PricingCalculateRequest,
@@ -166,6 +168,7 @@ def complete_pricing(
     order_id: str,
     payload: CompletePricingRequest,
     db: Session = Depends(get_db),
+    _: User = Depends(require_full_access),
 ) -> OrderPricingResponse:
     """
     Run the pricing engine against the order's persisted fields, persist the
@@ -269,6 +272,7 @@ def finalize_payroll(
     order_id: str,
     payload: FinalizePayrollRequest,
     db: Session = Depends(get_db),
+    _: User = Depends(require_full_access),
 ) -> OrderPricingResponse:
     """
     Given an assigned producer, compute and persist producer payout + SLT portion.

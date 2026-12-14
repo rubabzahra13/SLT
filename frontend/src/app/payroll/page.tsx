@@ -2815,7 +2815,7 @@ export default function PayrollPage() {
                 },
                 {
                   value: "voiceovers",
-                  label: "Add Voiceover",
+                  label: isViewOnly ? "Voiceovers" : "Add Voiceover",
                 },
               ]}
             />

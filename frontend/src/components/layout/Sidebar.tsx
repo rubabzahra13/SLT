@@ -165,7 +165,7 @@ const baseNavItems: NavItem[] = [
 export function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, logout } = useAuth();
+  const { user, logout, isViewOnly } = useAuth();
   const { expanded, toggleExpanded, setExpanded, mobileOpen, setMobileOpen } =
     useSidebar();
   const routesPrefetched = useRef(false);
@@ -293,7 +293,9 @@ export function Sidebar() {
 
   const navItems = useMemo(
     () =>
-      baseNavItems.map((item) => {
+      baseNavItems
+        .filter((item) => !(isViewOnly && item.href === "/settings"))
+        .map((item) => {
         if (!BOARD_NAV_HREFS.includes(item.href as (typeof BOARD_NAV_HREFS)[number])) {
           return item;
         }
@@ -306,7 +308,7 @@ export function Sidebar() {
           hasNew: Boolean(navDirty[href] || grew),
         };
       }),
-    [pulse, navDirty]
+    [pulse, navDirty, isViewOnly]
   );
 
   const showExpanded = expanded || mobileOpen;

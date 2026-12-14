@@ -43,6 +43,7 @@ function OrderAssignPageContent({ id }: { id: string }) {
     schedule,
     activeOrders,
     allOrders,
+    isViewOnly,
   } = useAppState();
 
   // Sync seed on first paint (useState init — not useMemo after empty frame).
@@ -234,6 +235,7 @@ function OrderAssignPageContent({ id }: { id: string }) {
         returnHref={returnHref}
         onClose={() => {}}
         onAssign={handleAssign}
+        readOnly={isViewOnly}
       />
     </OrdersLookupProvider>
   );

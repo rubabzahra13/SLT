@@ -761,6 +761,7 @@ export function ProducerFormModal({
             ) : null}
           </section>
 
+          <fieldset disabled={readOnly} className="min-w-0">
           <section className="border-y border-black/[0.08]">
             <ProfileRow label="Name">
               <input
@@ -887,16 +888,19 @@ export function ProducerFormModal({
                   </p>
                 </div>
 
-                <ProducerCategoryAddMenu
-                  assignedCategories={form.categories}
-                  onAdd={addCategory}
-                />
+                {!readOnly ? (
+                  <ProducerCategoryAddMenu
+                    assignedCategories={form.categories}
+                    onAdd={addCategory}
+                  />
+                ) : null}
               </div>
 
               {form.categories.length === 0 ? (
                 <p className="mt-3 text-[12px] leading-relaxed text-brand-ink-tertiary">
-                  No categories assigned yet. Tap Add to pick a category and
-                  subcategory.
+                  {readOnly
+                    ? "No categories assigned."
+                    : "No categories assigned yet. Tap Add to pick a category and subcategory."}
                 </p>
               ) : (
                 <ul className="mt-3 divide-y divide-black/[0.06]">
@@ -935,15 +939,17 @@ export function ProducerFormModal({
                           %
                         </span>
                       </div>
+                      {!readOnly ? (
                       <button
                         type="button"
-                        disabled={readOnly || saveBusy}
+                        disabled={saveBusy}
                         onClick={() => requestRemoveCategory(cat)}
                         className="shrink-0 rounded-full p-1.5 text-brand-ink-tertiary transition hover:bg-brand-elevated hover:text-brand-danger disabled:opacity-50"
                         aria-label={`Remove ${cat}`}
                       >
                         <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
                       </button>
+                      ) : null}
                     </li>
                     );
                   })}
@@ -1020,6 +1026,7 @@ export function ProducerFormModal({
               </ul>
             </div>
           </section>
+          </fieldset>
 
           <div className="flex justify-center pb-5 pt-6 sm:hidden">
             <button

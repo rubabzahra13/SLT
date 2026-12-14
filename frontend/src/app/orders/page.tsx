@@ -3027,11 +3027,15 @@ function OrdersPageContent() {
       <PageHeader
         title="Orders"
         subtitle="Assign orders to producers"
-        action={{
-          label: "New Order",
-          onClick: () => setAddNewOrderOpen(true),
-          showPlus: true,
-        }}
+        action={
+          isViewOnly
+            ? undefined
+            : {
+                label: "New Order",
+                onClick: () => setAddNewOrderOpen(true),
+                showPlus: true,
+              }
+        }
         secondaryAction={{
           label: "Pricing",
           onClick: openPricingReference,
